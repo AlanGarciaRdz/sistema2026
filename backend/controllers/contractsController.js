@@ -194,8 +194,17 @@ const calendarTzOffset = () => {
 const parseContractNotesForCalendar = (notesText) => {
   try {
     const o = typeof notesText === 'string' ? JSON.parse(notesText || '{}') : {};
-    const calendarEventMode =
-      o.calendarEventMode === 'blocked' ? 'blocked' : 'dual';
+    // dual = salida+regreso; blocked = bloqueo continuo; departure = solo ida (traslado)
+    let calendarEventMode = 'dual';
+    if (o.calendarEventMode === 'blocked') calendarEventMode = 'blocked';
+    else if (
+      o.calendarEventMode === 'departure' ||
+      o.calendarEventMode === 'single' ||
+      o.calendarEventMode === 'salida' ||
+      o.isTraslado === true
+    ) {
+      calendarEventMode = 'departure';
+    }
     return {
       mode: o.mode === 'servicio' ? 'servicio' : 'contrato',
       departureTime: o.departureTime != null ? String(o.departureTime).trim() : '',
@@ -1093,5 +1102,6 @@ module.exports = {
   bulkUpdateContractStatus,
   bulkUpdateContractRefs,
   syncContractCalendar,
+  syncRowToGoogleCalendar,
   deleteContract
 };

@@ -672,7 +672,223 @@ const getCompanyReport = async (req, res) => {
   }
 };
 
+/**
+ * GET /reports/driver?start=YYYY-MM-DD&end=YYYY-MM-DD&driver_id=
+ * Servicios asignados a operadores en el periodo (para nómina).
+ * Sin driver_id: resumen de todos. Con driver_id: detalle de un chofer.
+ */
+const getDriverReport = async (req, res) => {
+  try {
+    const { start, end, driver_id } = req.query;
+    const range = parseReportRange(start, end);
+    if (range.error) {
+      return res.status(400).json({ success: false, error: range.error });
+    }
+    const { rangeStart, rangeEnd } = range;
+
+    let driverId = null;
+    if (driver_id != null && String(driver_id).trim() !== '') {
+      driverId = parseInt(driver_id, 10);
+      if (!Number.isInteger(driverId) || driverId <= 0) {
+        return res.status(400).json({ success: false, error: 'driver_id inválido' });
+      }
+    }
+
+    let driver = null;
+    if (driverId) {
+      const driverRes = await pool.query(
+        `SELECT id, name, phone, email, status, license_number
+         FROM drivers WHERE id = $1`,
+        [driverId]
+      );
+      if (!driverRes.rows.length) {
+        return res.status(404).json({ success: false, error: 'Operador no encontrado' });
+      }
+      driver = driverRes.rows[0];
+    }
+
+    const servicesRes = await pool.query(
+      `SELECT
+         a.id AS assignment_id,
+         a.driver_id,
+         d.name AS driver_name,
+         d.phone AS driver_phone,
+         COALESCE(a.driving_date, c.start_date)::date AS service_date,
+         a.driving_date,
+         a.assigned_date,
+         c.id AS contract_id,
+         c.contract_number,
+         c.start_date,
+         c.end_date,
+         c.origin,
+         c.destination,
+         c.status,
+         c.total_amount,
+         c.notes,
+         cl.name AS client_name,
+         v.vehicle_code,
+         v.license_plate
+       FROM assignments a
+       INNER JOIN drivers d ON d.id = a.driver_id
+       INNER JOIN contracts c ON c.id = a.contract_id
+       LEFT JOIN clients cl ON cl.id = c.client_id
+       LEFT JOIN vehicles v ON v.id = a.vehicle_id
+       WHERE a.driver_id IS NOT NULL
+         AND COALESCE(a.driving_date, c.start_date)::date >= $1::date
+         AND COALESCE(a.driving_date, c.start_date)::date <= $2::date
+         AND ($3::int IS NULL OR a.driver_id = $3)
+       ORDER BY COALESCE(a.driving_date, c.start_date) ASC, d.name ASC, c.contract_number ASC`,
+      [rangeStart, rangeEnd, driverId]
+    );
+
+    const services = servicesRes.rows;
+    const contractIds = [...new Set(services.map((s) => s.contract_id).filter(Boolean))];
+
+    let paymentsByContract = new Map();
+    let payrollByContract = new Map();
+
+    if (contractIds.length) {
+      const [paymentsRes, payrollRes] = await Promise.all([
+        pool.query(
+          `SELECT contract_id, COALESCE(SUM(amount), 0)::numeric AS total
+           FROM payments
+           WHERE contract_id = ANY($1::int[])
+             AND payment_date::date >= $2::date
+             AND payment_date::date <= $3::date
+           GROUP BY contract_id`,
+          [contractIds, rangeStart, rangeEnd]
+        ),
+        pool.query(
+          `SELECT contract_id, COALESCE(SUM(amount), 0)::numeric AS total
+           FROM expenses
+           WHERE contract_id = ANY($1::int[])
+             AND expense_date::date >= $2::date
+             AND expense_date::date <= $3::date
+             AND (
+               expense_type ILIKE '%nomina%'
+               OR expense_type ILIKE '%nómina%'
+               OR expense_type ILIKE '%viatico%'
+               OR expense_type ILIKE '%viático%'
+             )
+           GROUP BY contract_id`,
+          [contractIds, rangeStart, rangeEnd]
+        )
+      ]);
+      for (const row of paymentsRes.rows) {
+        paymentsByContract.set(row.contract_id, parseFloat(row.total) || 0);
+      }
+      for (const row of payrollRes.rows) {
+        payrollByContract.set(row.contract_id, parseFloat(row.total) || 0);
+      }
+    }
+
+    const serviceRows = services.map((s) => {
+      const quoted = getContractAmountDue(s);
+      const payments = paymentsByContract.get(s.contract_id) || 0;
+      const payroll = payrollByContract.get(s.contract_id) || 0;
+      return {
+        assignment_id: s.assignment_id,
+        driver_id: s.driver_id,
+        driver_name: s.driver_name,
+        service_date: s.service_date,
+        driving_date: s.driving_date,
+        contract_id: s.contract_id,
+        contract_number: s.contract_number,
+        client_name: s.client_name || '—',
+        origin: s.origin,
+        destination: s.destination,
+        status: s.status,
+        vehicle_label:
+          s.vehicle_code || s.license_plate || '—',
+        quoted_amount: quoted,
+        payments_in_period: payments,
+        payroll_expenses: payroll
+      };
+    });
+
+    const byDriverMap = new Map();
+    for (const row of serviceRows) {
+      if (!byDriverMap.has(row.driver_id)) {
+        byDriverMap.set(row.driver_id, {
+          driver_id: row.driver_id,
+          driver_name: row.driver_name,
+          services: 0,
+          work_days: new Set(),
+          quoted_total: 0,
+          payments_total: 0,
+          payroll_expenses: 0,
+          contract_ids: new Set()
+        });
+      }
+      const agg = byDriverMap.get(row.driver_id);
+      agg.services += 1;
+      if (row.service_date) agg.work_days.add(String(row.service_date).slice(0, 10));
+      agg.quoted_total += row.quoted_amount;
+      if (!agg.contract_ids.has(row.contract_id)) {
+        agg.contract_ids.add(row.contract_id);
+        agg.payments_total += row.payments_in_period;
+        agg.payroll_expenses += row.payroll_expenses;
+      }
+    }
+
+    const byDriver = [...byDriverMap.values()]
+      .map((d) => ({
+        driver_id: d.driver_id,
+        driver_name: d.driver_name,
+        services: d.services,
+        work_days: d.work_days.size,
+        quoted_total: Math.round(d.quoted_total * 100) / 100,
+        payments_total: Math.round(d.payments_total * 100) / 100,
+        payroll_expenses: Math.round(d.payroll_expenses * 100) / 100
+      }))
+      .sort((a, b) => b.services - a.services || a.driver_name.localeCompare(b.driver_name, 'es'));
+
+    const allWorkDays = new Set(
+      serviceRows.map((s) => (s.service_date ? String(s.service_date).slice(0, 10) : null)).filter(Boolean)
+    );
+    const uniqueContracts = new Set(serviceRows.map((s) => s.contract_id));
+    let totalPayments = 0;
+    let totalPayroll = 0;
+    for (const cid of uniqueContracts) {
+      totalPayments += paymentsByContract.get(cid) || 0;
+      totalPayroll += payrollByContract.get(cid) || 0;
+    }
+    const totalQuoted = serviceRows.reduce((sum, s) => sum + s.quoted_amount, 0);
+
+    res.json({
+      success: true,
+      data: {
+        period: { start: rangeStart, end: rangeEnd },
+        driver: driver
+          ? {
+              id: driver.id,
+              name: driver.name,
+              phone: driver.phone,
+              email: driver.email,
+              status: driver.status,
+              license_number: driver.license_number
+            }
+          : null,
+        summary: {
+          drivers_count: byDriver.length,
+          total_services: serviceRows.length,
+          total_work_days: allWorkDays.size,
+          total_quoted: Math.round(totalQuoted * 100) / 100,
+          total_payments: Math.round(totalPayments * 100) / 100,
+          total_payroll_expenses: Math.round(totalPayroll * 100) / 100
+        },
+        by_driver: byDriver,
+        services: serviceRows
+      }
+    });
+  } catch (error) {
+    console.error('Error driver report:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
 module.exports = {
   getUnitReport,
-  getCompanyReport
+  getCompanyReport,
+  getDriverReport
 };

@@ -25,6 +25,8 @@ const maintenanceRoutes = require('./routes/maintenance');
 const driverPortalRoutes = require('./routes/driverPortal');
 const vehicleReportPortalRoutes = require('./routes/vehicleReportPortal');
 const reportsRoutes = require('./routes/reports');
+const companyDocumentsRoutes = require('./routes/companyDocuments');
+const botRoutes = require('./routes/bot');
 
 // Use routes
 app.use('/api/clients', clientsRoutes);
@@ -39,6 +41,8 @@ app.use('/api/assignments', assignmentsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/maintenance', maintenanceRoutes);
 app.use('/api/reports', reportsRoutes);
+app.use('/api/company-documents', companyDocumentsRoutes);
+app.use('/api/bot', botRoutes);
 // Público para choferes (sin sesión); la app del panel usa login en el frontend.
 app.use('/api/driver-portal', driverPortalRoutes);
 app.use('/api/vehicle-report-portal', vehicleReportPortalRoutes);

@@ -15,6 +15,18 @@ export function getCalendarMonthRange(d = new Date()) {
   return { start, end };
 }
 
+/** Lunes–domingo de la semana local que contiene `d` (YYYY-MM-DD). */
+export function getCalendarWeekRange(d = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const day = d.getDay(); // 0=domingo
+  const mondayOffset = day === 0 ? -6 : 1 - day;
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() + mondayOffset);
+  const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+  const toYmd = (dt) =>
+    `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+  return { start: toYmd(monday), end: toYmd(sunday) };
+}
+
 /** Día 1 del mes local hasta hoy (YYYY-MM-DD). Para métricas MTD del dashboard. */
 export function getMonthToDateRange(d = new Date()) {
   const y = d.getFullYear();

@@ -17,6 +17,7 @@ import PaymentAccounts from './pages/PaymentAccounts';
 import Trips from './pages/Trips';
 import Maintenance from './pages/Maintenance';
 import Reports from './pages/Reports';
+import Documentation from './pages/Documentation';
 import DriverContractPortal from './pages/DriverContractPortal';
 import VehicleReportPortal from './pages/VehicleReportPortal';
 import VehicleUnitPortal from './pages/VehicleUnitPortal';
@@ -70,6 +71,7 @@ function App() {
               <Route path="payment-accounts" element={<PaymentAccounts />} />
               <Route path="maintenance" element={<Maintenance />} />
               <Route path="reports" element={<Reports />} />
+              <Route path="documentation" element={<Documentation />} />
             </Route>
           </Route>
         </Routes>

@@ -15,6 +15,7 @@ export const getDashboardData = (params) => api.get('/dashboard', { params });
 // Reports
 export const getUnitReport = (params) => api.get('/reports/unit', { params });
 export const getCompanyReport = (params) => api.get('/reports/company', { params });
+export const getDriverReport = (params) => api.get('/reports/driver', { params });
 
 // Clients
 export const getClients = () => api.get('/clients');
@@ -141,6 +142,13 @@ export const deleteIncidentReport = (id) => api.delete(`/maintenance/incident-re
 export const getVehicleInspections = (params) =>
   api.get('/maintenance/inspections', { params });
 export const getVehicleInspectionById = (id) => api.get(`/maintenance/inspections/${id}`);
+
+// Documentación administrativa RK
+export const getCompanyDocuments = (params) => api.get('/company-documents', { params });
+export const getCompanyDocumentById = (id) => api.get(`/company-documents/${id}`);
+export const createCompanyDocument = (data) => api.post('/company-documents', data);
+export const updateCompanyDocument = (id, data) => api.put(`/company-documents/${id}`, data);
+export const deleteCompanyDocument = (id) => api.delete(`/company-documents/${id}`);
 
 // Assignments
 export const getAssignments = () => api.get('/assignments');

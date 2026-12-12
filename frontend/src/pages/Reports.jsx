@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { getUnitReport, getCompanyReport, getVehicles } from '../services/api';
+import { getUnitReport, getCompanyReport, getDriverReport, getVehicles, getDrivers } from '../services/api';
 import Header from '../components/Header';
 import Loading from '../components/Loading';
 import Toast from '../components/Toast';
 import Table from '../components/Table';
-import { formatDateLocal, getCalendarMonthRange } from '../utils/formatDateLocal';
+import { formatDateLocal, getCalendarMonthRange, getCalendarWeekRange } from '../utils/formatDateLocal';
 import { generateUnitReportPdf } from '../utils/unitReportPdf';
 import { generateCompanyReportPdf } from '../utils/companyReportPdf';
 import {
@@ -15,6 +15,7 @@ import {
   Wrench,
   FileCheck,
   Users,
+  User,
   DollarSign,
   Receipt,
   CreditCard,
@@ -39,14 +40,20 @@ const Reports = () => {
   const dateStart = searchParams.get('start') || initial.start;
   const dateEnd = searchParams.get('end') || initial.end;
   const vehicleId = searchParams.get('vehicle') || '';
-  const reportMode = searchParams.get('mode') === 'company' ? 'company' : 'unit';
+  const driverId = searchParams.get('driver') || '';
+  const modeParam = searchParams.get('mode');
+  const reportMode =
+    modeParam === 'company' ? 'company' : modeParam === 'driver' ? 'driver' : 'unit';
 
   const [vehicles, setVehicles] = useState([]);
+  const [drivers, setDrivers] = useState([]);
   const [report, setReport] = useState(null);
   const [companyReport, setCompanyReport] = useState(null);
+  const [driverReport, setDriverReport] = useState(null);
   const [loadingVehicles, setLoadingVehicles] = useState(true);
   const [loadingReport, setLoadingReport] = useState(false);
   const [loadingCompanyReport, setLoadingCompanyReport] = useState(false);
+  const [loadingDriverReport, setLoadingDriverReport] = useState(false);
   const [pdfGenerating, setPdfGenerating] = useState(false);
   const [toast, setToast] = useState(null);
 
@@ -65,10 +72,13 @@ const Reports = () => {
     (async () => {
       try {
         setLoadingVehicles(true);
-        const res = await getVehicles();
-        if (!cancelled) setVehicles(res.data.data || []);
+        const [vehRes, drvRes] = await Promise.all([getVehicles(), getDrivers()]);
+        if (!cancelled) {
+          setVehicles(vehRes.data.data || []);
+          setDrivers(drvRes.data.data || []);
+        }
       } catch {
-        if (!cancelled) setToast({ message: 'Error al cargar unidades', type: 'error' });
+        if (!cancelled) setToast({ message: 'Error al cargar catálogos', type: 'error' });
       } finally {
         if (!cancelled) setLoadingVehicles(false);
       }
@@ -138,10 +148,48 @@ const Reports = () => {
     };
   }, [reportMode, dateStart, dateEnd]);
 
+  useEffect(() => {
+    if (reportMode !== 'driver' || !dateStart || !dateEnd) {
+      setDriverReport(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        setLoadingDriverReport(true);
+        const params = { start: dateStart, end: dateEnd };
+        if (driverId) params.driver_id = driverId;
+        const res = await getDriverReport(params);
+        if (!cancelled) setDriverReport(res.data.data);
+      } catch (err) {
+        if (!cancelled) {
+          setDriverReport(null);
+          setToast({
+            message: err.response?.data?.error || 'Error al generar reporte de operadores',
+            type: 'error'
+          });
+        }
+      } finally {
+        if (!cancelled) setLoadingDriverReport(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [reportMode, driverId, dateStart, dateEnd]);
+
   const vehicleOptions = vehicles.map((v) => ({
     id: String(v.id),
     label: `${v.vehicle_code || v.license_plate || 'Sin código'} · ${v.brand || ''} ${v.model || ''} (${v.license_plate || '—'})`.trim()
   }));
+
+  const driverOptions = drivers
+    .slice()
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'es'))
+    .map((d) => ({
+      id: String(d.id),
+      label: d.name || `Operador ${d.id}`
+    }));
 
   const handleDownloadPdf = () => {
     if (reportMode === 'company') {
@@ -174,12 +222,14 @@ const Reports = () => {
   const setReportMode = (mode) => {
     const next = new URLSearchParams(searchParams);
     if (mode === 'company') next.set('mode', 'company');
+    else if (mode === 'driver') next.set('mode', 'driver');
     else next.delete('mode');
     setSearchParams(next, { replace: true });
   };
 
   const summary = report?.summary;
   const companySummary = companyReport?.summary;
+  const driverSummary = driverReport?.summary;
   const profitPositive = summary?.has_profit;
 
   const unitColumns = [
@@ -279,6 +329,69 @@ const Reports = () => {
     }
   ];
 
+  const driverSummaryColumns = [
+    {
+      header: 'Operador',
+      wrap: true,
+      render: (r) => (
+        <button
+          type="button"
+          className="text-left font-medium text-blue-700 hover:underline"
+          onClick={() => setParam('driver', String(r.driver_id))}
+        >
+          {r.driver_name}
+        </button>
+      )
+    },
+    { header: 'Servicios', render: (r) => r.services, nowrap: true },
+    { header: 'Días', render: (r) => r.work_days, nowrap: true },
+    {
+      header: 'Valor servicios',
+      render: (r) => <span className="tabular-nums">{formatCurrency(r.quoted_total)}</span>
+    },
+    {
+      header: 'Cobrado',
+      render: (r) => <span className="tabular-nums">{formatCurrency(r.payments_total)}</span>
+    },
+    {
+      header: 'Nómina / viáticos',
+      render: (r) => <span className="tabular-nums">{formatCurrency(r.payroll_expenses)}</span>
+    }
+  ];
+
+  const driverServiceColumns = [
+    {
+      header: 'Fecha',
+      width: '100px',
+      nowrap: true,
+      render: (row) => formatDateLocal(row.service_date)
+    },
+    ...(driverId
+      ? []
+      : [{ header: 'Operador', accessor: 'driver_name', wrap: true }]),
+    { header: 'No. contrato', accessor: 'contract_number', nowrap: true },
+    { header: 'Cliente', accessor: 'client_name', wrap: true },
+    {
+      header: 'Ruta',
+      wrap: true,
+      render: (row) => `${row.origin || '—'} → ${row.destination || '—'}`
+    },
+    { header: 'Unidad', accessor: 'vehicle_label', nowrap: true },
+    { header: 'Estado', accessor: 'status', nowrap: true },
+    {
+      header: 'Valor',
+      render: (row) => (
+        <span className="tabular-nums font-medium">{formatCurrency(row.quoted_amount)}</span>
+      )
+    },
+    {
+      header: 'Cobrado',
+      render: (row) => (
+        <span className="tabular-nums">{formatCurrency(row.payments_in_period)}</span>
+      )
+    }
+  ];
+
   if (loadingVehicles) return <Loading />;
 
   return (
@@ -310,13 +423,33 @@ const Reports = () => {
           <Building2 size={16} />
           Empresa (mes)
         </button>
+        <button
+          type="button"
+          onClick={() => setReportMode('driver')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium ${
+            reportMode === 'driver'
+              ? 'bg-blue-600 text-white'
+              : 'bg-gray-200 text-gray-800 hover:bg-gray-300'
+          }`}
+        >
+          <User size={16} />
+          Por operador
+        </button>
       </div>
 
       <div className="mb-6 p-4 bg-white rounded-xl border border-gray-200 shadow-sm">
         <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">
-          {reportMode === 'company' ? 'Reporte general de empresa' : 'Reporte por unidad'}
+          {reportMode === 'company'
+            ? 'Reporte general de empresa'
+            : reportMode === 'driver'
+              ? 'Reporte por operador (servicios y nómina)'
+              : 'Reporte por unidad'}
         </p>
-        <div className={`grid grid-cols-1 sm:grid-cols-2 ${reportMode === 'unit' ? 'lg:grid-cols-4' : 'lg:grid-cols-2'} gap-3`}>
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            reportMode === 'unit' || reportMode === 'driver' ? 'lg:grid-cols-4' : 'lg:grid-cols-2'
+          } gap-3`}
+        >
           <div>
             <label className="block text-xs font-medium text-gray-600 mb-1">Desde</label>
             <input
@@ -352,20 +485,54 @@ const Reports = () => {
               </select>
             </div>
           )}
+          {reportMode === 'driver' && (
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-gray-600 mb-1">Operador</label>
+              <select
+                value={driverId}
+                onChange={(e) => setParam('driver', e.target.value)}
+                className="w-full min-h-[44px] border border-gray-200 rounded-lg px-3 text-sm bg-white"
+              >
+                <option value="">— Todos los operadores —</option>
+                {driverOptions.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            const { start, end } = getCalendarMonthRange();
-            const next = new URLSearchParams(searchParams);
-            next.set('start', start);
-            next.set('end', end);
-            setSearchParams(next, { replace: true });
-          }}
-          className="mt-3 text-sm text-blue-600 hover:underline"
-        >
-          Mes en curso
-        </button>
+        <div className="mt-3 flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              const { start, end } = getCalendarMonthRange();
+              const next = new URLSearchParams(searchParams);
+              next.set('start', start);
+              next.set('end', end);
+              setSearchParams(next, { replace: true });
+            }}
+            className="text-sm text-blue-600 hover:underline"
+          >
+            Mes en curso
+          </button>
+          {reportMode === 'driver' && (
+            <button
+              type="button"
+              onClick={() => {
+                const { start, end } = getCalendarWeekRange();
+                const next = new URLSearchParams(searchParams);
+                next.set('start', start);
+                next.set('end', end);
+                setSearchParams(next, { replace: true });
+              }}
+              className="text-sm text-blue-600 hover:underline"
+            >
+              Esta semana
+            </button>
+          )}
+        </div>
       </div>
 
       {reportMode === 'unit' && !vehicleId && (
@@ -678,6 +845,112 @@ const Reports = () => {
           )}
         </div>
       )}
+
+      {reportMode === 'driver' && loadingDriverReport && <Loading />}
+
+      {reportMode === 'driver' && !loadingDriverReport && driverReport && (
+        <div className="space-y-6">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="flex flex-wrap items-start gap-3">
+              <User className="text-slate-600 shrink-0 mt-0.5" size={22} />
+              <div>
+                <h2 className="text-lg font-bold text-gray-900">
+                  {driverReport.driver?.name || 'Todos los operadores'}
+                </h2>
+                <p className="text-sm text-gray-600">
+                  {formatDateLocal(driverReport.period.start)} —{' '}
+                  {formatDateLocal(driverReport.period.end)}
+                  {driverReport.driver?.phone && (
+                    <span className="ml-2 text-gray-500">· {driverReport.driver.phone}</span>
+                  )}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">
+                  Base para estados de nómina: servicios asignados, días trabajados y montos del
+                  periodo.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <SummaryCard
+              icon={Users}
+              label="Operadores"
+              value={String(driverSummary.drivers_count)}
+            />
+            <SummaryCard
+              icon={FileCheck}
+              label="Servicios"
+              value={String(driverSummary.total_services)}
+            />
+            <SummaryCard
+              icon={User}
+              label="Días trabajados"
+              value={String(driverSummary.total_work_days)}
+            />
+            <SummaryCard
+              icon={DollarSign}
+              label="Valor servicios"
+              value={formatCurrency(driverSummary.total_quoted)}
+            />
+            <SummaryCard
+              icon={DollarSign}
+              label="Ingresos cobrados"
+              value={formatCurrency(driverSummary.total_payments)}
+            />
+            <SummaryCard
+              icon={Receipt}
+              label="Nómina / viáticos"
+              value={formatCurrency(driverSummary.total_payroll_expenses)}
+            />
+          </div>
+
+          {!driverId && (
+            <section className="rounded-xl border border-gray-200 bg-white overflow-hidden">
+              <div className="px-4 py-3 border-b border-gray-100 bg-gray-50">
+                <h3 className="font-semibold text-gray-900">Resumen por operador</h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Haz clic en un operador del filtro para ver el detalle de servicios.
+                </p>
+              </div>
+              {driverReport.by_driver?.length ? (
+                <Table columns={driverSummaryColumns} data={driverReport.by_driver} />
+              ) : (
+                <p className="p-6 text-sm text-gray-500 text-center">
+                  Sin asignaciones de operadores en este periodo.
+                </p>
+              )}
+            </section>
+          )}
+
+          <section className="rounded-xl border border-gray-200 bg-white overflow-hidden">
+            <div className="px-4 py-3 border-b border-gray-100 bg-gray-50 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold text-gray-900 flex items-center gap-2">
+                <FileCheck size={18} className="text-blue-600" />
+                Servicios asignados ({driverReport.services?.length || 0})
+              </h3>
+              {driverId && (
+                <button
+                  type="button"
+                  onClick={() => setParam('driver', '')}
+                  className="text-sm text-blue-600 hover:underline"
+                >
+                  Ver todos los operadores
+                </button>
+              )}
+            </div>
+            {driverReport.services?.length ? (
+              <Table columns={driverServiceColumns} data={driverReport.services} />
+            ) : (
+              <p className="p-6 text-sm text-gray-500 text-center">
+                Sin servicios asignados en este periodo
+                {driverId ? ' para este operador' : ''}.
+              </p>
+            )}
+          </section>
+        </div>
+      )}
+
       {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
     </div>
   );

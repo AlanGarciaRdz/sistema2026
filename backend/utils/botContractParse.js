@@ -233,20 +233,16 @@ function helpText() {
   return [
     '🚌 *RK Bot*',
     '',
-    'Para crear un contrato, escribe:',
-    '*/contrato*',
+    '*Contratos* → `/contrato`',
+    '• Fecha/hora ida, origen, destino',
+    '• ¿Traslado? / regreso / calendario 1 o 2 eventos',
+    '• Itinerario, pasajeros, precio+IVA, anticipo',
     '',
-    'El bot te pregunta:',
-    '• Fecha y hora ida (`15/12/2026 08:00`)',
-    '• Origen / destino',
-    '• ¿Traslado? → si solo ida; si no, fecha+hora regreso',
-    '• Calendario (ida/regreso): `1` un evento o `2` dos eventos',
-    '• Itinerario',
-    '• Pasajeros → unidad',
-    '• Precio → IVA (`1` sumar / `2` ya incluido / `3` sin IVA)',
-    '• Anticipo / cliente',
+    '*Mantenimiento* → `/mant`',
+    '• Elige unidad → ve hechos y próximos',
+    '• Solo odómetro, o registra servicio (pieza, taller, costo)',
     '',
-    'Comandos: /contrato  /cancelar  /ayuda'
+    'Comandos: /contrato  /mant  /cancelar  /ayuda'
   ].join('\n');
 }
 

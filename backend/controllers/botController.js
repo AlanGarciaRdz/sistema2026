@@ -13,6 +13,13 @@ const {
   handleWizardCallback,
   hasActiveWizard
 } = require('../utils/botContractWizard');
+const {
+  startMaintenanceWizard,
+  handleMaintenanceText,
+  handleMaintenanceCallback,
+  hasActiveMaintenanceWizard
+} = require('../utils/botMaintenanceWizard');
+const { patchVehicleMileage, postMaintenance } = require('../utils/botMaintenanceApi');
 const { clearSession } = require('../utils/botSessions');
 const { resolveDefaultVehicleForPassengers } = require('../utils/botVehicleResolve');
 const { syncRowToGoogleCalendar } = require('./contractsController');
@@ -367,6 +374,7 @@ async function telegramAnswerCallback(callbackQueryId, text) {
 
 async function applyWizardResult(chatId, result) {
   if (!result) return;
+
   if (result.create) {
     try {
       const created = await createQuickContract(result.create);
@@ -376,9 +384,64 @@ async function applyWizardResult(chatId, result) {
     }
     return;
   }
+
+  if (result.patchMileage) {
+    try {
+      const { vehicleId, km, date, vehicleLabel } = result.patchMileage;
+      await patchVehicleMileage(vehicleId, km, date);
+      await telegramSendMessage(
+        chatId,
+        `✅ Odómetro actualizado\n${vehicleLabel || 'Unidad'}: *${Number(km).toLocaleString('es-MX')} km*`
+      );
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error odómetro: ${err.message}`);
+    }
+    return;
+  }
+
+  if (result.createMaintenance) {
+    try {
+      const d = result.createMaintenance;
+      const payload = {
+        vehicle_id: d.vehicle_id,
+        maintenance_date: d.maintenance_date || new Date().toISOString().slice(0, 10),
+        mileage: d.mileage != null ? d.mileage : null,
+        maintenance_type: d.maintenance_type || null,
+        cost: d.cost != null ? d.cost : null,
+        payment_account_id: null,
+        workshop: d.workshop || null,
+        notes: d.notes || null,
+        service_item_id: d.service_item_id || null,
+        next_service_km: null,
+        interval_km: d.interval_km || null
+      };
+      const saved = await postMaintenance(payload);
+      const row = saved?.data || {};
+      const lines = [
+        '✅ Mantenimiento registrado',
+        `Unidad: *${d.vehicle_label || row.vehicle_id}*`,
+        `Servicio: *${row.maintenance_type || d.maintenance_type || '—'}*`,
+        `Odómetro: *${
+          row.mileage != null ? Number(row.mileage).toLocaleString('es-MX') : '—'
+        } km*`
+      ];
+      if (row.workshop || d.workshop) lines.push(`Taller: ${row.workshop || d.workshop}`);
+      if (d.notes) lines.push(`Detalle: ${d.notes}`);
+      if (row.cost != null || d.cost != null) {
+        lines.push(
+          `Costo: $${Number(row.cost != null ? row.cost : d.cost).toLocaleString('es-MX')}`
+        );
+      }
+      await telegramSendMessage(chatId, lines.join('\n'));
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error al guardar: ${err.message}`);
+    }
+    return;
+  }
+
   const extra = {};
   if (result.replyMarkup) extra.reply_markup = result.replyMarkup;
-  await telegramSendMessage(chatId, result.reply, extra);
+  if (result.reply) await telegramSendMessage(chatId, result.reply, extra);
 }
 
 async function handleTelegramText(message) {
@@ -400,7 +463,7 @@ async function handleTelegramText(message) {
 
   if (cmd === '/cancelar' || cmd === 'cancelar') {
     clearSession(chatId);
-    await telegramSendMessage(chatId, 'Listo, cancelado. Escribe /contrato para empezar.');
+    await telegramSendMessage(chatId, 'Listo, cancelado. Escribe /contrato o /mant.');
     return { handled: true };
   }
 
@@ -426,14 +489,30 @@ async function handleTelegramText(message) {
     }
   }
 
-  // Iniciar guía
   if (cmd === '/contrato' || cmd === 'contrato') {
+    clearSession(chatId);
     const prompt = startWizard(chatId);
     await telegramSendMessage(chatId, prompt);
     return { handled: true, wizard: true };
   }
 
-  // Continuar guía si hay sesión
+  if (cmd === '/mant' || cmd === 'mant' || cmd === '/mantenimiento' || cmd === 'mantenimiento') {
+    clearSession(chatId);
+    try {
+      const result = await startMaintenanceWizard(chatId);
+      await applyWizardResult(chatId, result);
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error flota: ${err.message}`);
+    }
+    return { handled: true, wizard: true };
+  }
+
+  if (hasActiveMaintenanceWizard(chatId)) {
+    const result = await handleMaintenanceText(chatId, text);
+    await applyWizardResult(chatId, result);
+    return { handled: true, wizard: true };
+  }
+
   if (hasActiveWizard(chatId)) {
     const result = await handleWizardText(chatId, text);
     await applyWizardResult(chatId, result);
@@ -442,7 +521,7 @@ async function handleTelegramText(message) {
 
   await telegramSendMessage(
     chatId,
-    'No entendí. Escribe */contrato* para crear uno guiado, o */ayuda*.'
+    'No entendí. Escribe */contrato*, */mant* o */ayuda*.'
   );
   return { handled: true, reason: 'unknown' };
 }
@@ -460,6 +539,13 @@ async function handleTelegramCallback(callbackQuery) {
   }
 
   await telegramAnswerCallback(callbackQuery.id);
+
+  if (data.startsWith('mant_') || hasActiveMaintenanceWizard(chatId)) {
+    const result = await handleMaintenanceCallback(chatId, data);
+    await applyWizardResult(chatId, result);
+    return;
+  }
+
   const result = await handleWizardCallback(chatId, data);
   await applyWizardResult(chatId, result);
 }

@@ -229,20 +229,265 @@ function parseContractMessage(text) {
   };
 }
 
+/**
+ * Bloque 1 servicio = 1 contrato.
+ * Empieza con: infocontratobloque | /infocontratobloque | servicio
+ *
+ * Ejemplo:
+ * infocontratobloque
+ * fecha 13/12/2026 14:23
+ * origen Aeropuerto GDL
+ * destino Hilton Midtown
+ * traslado si
+ * pasajeros 1
+ * unidad Suburban
+ * vuelo AM793
+ * pasajero Hector Echeverria
+ * cliente NAD Global
+ * precio 0
+ * iva 3
+ * itinerario Vuelo AM793 · Hector Echeverria
+ */
+function parseInfoContratoBloque(text) {
+  const raw = String(text || '').trim();
+  const lower = raw.toLowerCase();
+  const startsOk =
+    lower.startsWith('infocontratobloque') ||
+    lower.startsWith('/infocontratobloque') ||
+    lower.startsWith('servicio') ||
+    lower.startsWith('/servicio');
+  if (!startsOk) {
+    return { ok: false, error: 'El mensaje debe empezar con "infocontratobloque" o "servicio"' };
+  }
+
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const fields = {};
+  const keyRe =
+    /^(fecha|origen|destino|traslado|pasajeros|unidad|vuelo|pasajero|pasajeros_nombres|cliente|precio|iva|anticipo|itinerario|calendario|telefono|tel|notas|regreso)\s*[:\-]?\s*(.+)$/i;
+
+  for (const line of lines) {
+    if (/^\/?(infocontratobloque|servicio)\s*$/i.test(line)) continue;
+    const m = line.match(keyRe);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    const value = m[2].trim();
+    if (key === 'telefono' || key === 'tel') fields.phone = value;
+    else if (key === 'pasajeros_nombres') fields.pasajero = value;
+    else fields[key] = value;
+  }
+
+  if (!fields.origen || !fields.destino) {
+    return {
+      ok: false,
+      error:
+        'Faltan origen y destino.\nUsa /infocontratobloque para ver el formato.'
+    };
+  }
+
+  const dt = parseDateTime(fields.fecha);
+  if (!dt) {
+    return {
+      ok: false,
+      error: 'fecha inválida. Usa: `fecha 13/12/2026 14:23` (dd/mm/aaaa HH:MM)'
+    };
+  }
+
+  const price = parseMoney(fields.precio != null ? fields.precio : '0');
+  if (price == null || price < 0) {
+    return { ok: false, error: 'precio inválido (número, ej: 0 o 8500)' };
+  }
+
+  const anticipo = parseMoney(fields.anticipo);
+  let passengerCount = null;
+  if (fields.pasajeros != null) {
+    const n = parseInt(String(fields.pasajeros).replace(/[^\d]/g, ''), 10);
+    if (Number.isFinite(n) && n > 0) passengerCount = n;
+  }
+
+  const isTraslado =
+    fields.traslado == null ||
+    fields.traslado === '' ||
+    isAffirmative(fields.traslado);
+
+  let returnDate = dt.date;
+  let returnTime = null;
+  if (!isTraslado) {
+    if (fields.regreso) {
+      const rt = parseDateTime(fields.regreso);
+      if (!rt) {
+        return {
+          ok: false,
+          error: 'regreso inválido. Usa: `regreso 14/12/2026 18:00`'
+        };
+      }
+      returnDate = rt.date;
+      returnTime = rt.time;
+    } else {
+      returnDate = dt.date;
+      returnTime = null;
+    }
+  }
+
+  // iva: 1 = sumar, 2 = ya incluye, 3/no = sin IVA
+  const ivaRaw = String(fields.iva || '3').trim().toLowerCase();
+  let ivaMode = 'none';
+  if (['1', '+', 'sumar', 'add', '+iva'].includes(ivaRaw)) ivaMode = 'add';
+  else if (['2', 'incluye', 'incluido', 'includes', 'ya'].includes(ivaRaw)) {
+    ivaMode = 'includes';
+  } else if (['3', 'no', 'sin', '0', 'none'].includes(ivaRaw)) ivaMode = 'none';
+  else if (/^1/.test(ivaRaw)) ivaMode = 'add';
+  else if (/^2/.test(ivaRaw)) ivaMode = 'includes';
+
+  let calendarEventMode = isTraslado ? 'departure' : 'dual';
+  if (fields.calendario) {
+    const c = String(fields.calendario).trim().toLowerCase();
+    if (c === '1' || c === 'blocked' || c.startsWith('un')) calendarEventMode = 'blocked';
+    else if (c === '2' || c === 'dual' || c.startsWith('dos')) calendarEventMode = 'dual';
+  }
+
+  const unitType = fields.unidad ? String(fields.unidad).trim() : null;
+  const vuelo = fields.vuelo ? String(fields.vuelo).trim() : null;
+  const pasajero = fields.pasajero ? String(fields.pasajero).trim() : null;
+
+  let itinerary = fields.itinerario ? String(fields.itinerario).trim() : null;
+  if (!itinerary) {
+    itinerary = [vuelo ? `Vuelo ${vuelo}` : null, pasajero, unitType]
+      .filter(Boolean)
+      .join(' · ') || null;
+  }
+
+  const notesParts = [
+    fields.notas || null,
+    vuelo ? `vuelo:${vuelo}` : null,
+    pasajero ? `pax:${pasajero}` : null,
+    'Creado desde infocontratobloque'
+  ].filter(Boolean);
+
+  return {
+    ok: true,
+    data: {
+      start_date: dt.date,
+      end_date: returnDate,
+      departure_time: dt.time,
+      return_time: returnTime,
+      origin: fields.origen.trim(),
+      destination: fields.destino.trim(),
+      is_traslado: isTraslado,
+      passenger_count: passengerCount,
+      unitType: unitType || null,
+      itinerary,
+      total_amount: price,
+      price_raw: price,
+      iva_mode: ivaMode,
+      anticipo: anticipo != null && anticipo > 0 ? anticipo : null,
+      client_name: fields.cliente || null,
+      contact_phone: fields.phone || null,
+      contact_name: pasajero || fields.cliente || null,
+      notes_text: notesParts.join(' | '),
+      calendar_event_mode: calendarEventMode,
+      source_block: 'infocontratobloque'
+    }
+  };
+}
+
+function infoContratoBloqueHelp() {
+  return [
+    '📋 *infocontratobloque*',
+    '',
+    'Pega *1 bloque = 1 contrato*. Empieza con infocontratobloque o servicio.',
+    '',
+    'Ejemplo:',
+    'infocontratobloque',
+    'fecha 13/12/2026 14:23',
+    'origen Aeropuerto GDL',
+    'destino Hilton Midtown',
+    'traslado si',
+    'pasajeros 1',
+    'unidad Suburban',
+    'vuelo AM793',
+    'pasajero Hector Echeverria',
+    'cliente NAD Global',
+    'precio 0',
+    'iva 3',
+    'itinerario Vuelo AM793 · Hector Echeverria',
+    '',
+    'iva: 1 = +IVA · 2 = ya incluye · 3 = sin IVA',
+    'Si no es traslado: agrega regreso 14/12/2026 18:00',
+    '',
+    'Para el prompt de otra IA escribe: /promptbloque'
+  ].join('\n');
+}
+
+/** Prompt listo para copiar a otra IA + ejemplo de bloque. */
+function infoContratoBloquePrompt() {
+  return [
+    'PROMPT PARA OTRA IA (copia todo desde la siguiente línea)',
+    '',
+    'Convierte el texto del cliente en bloques independientes.',
+    'Un traslado = un bloque. Si hay 2 vuelos u horas distintas, genera 2 bloques.',
+    '',
+    'Cada bloque debe empezar exactamente con la palabra infocontratobloque',
+    'y usar SOLO estas claves, una por línea, en este orden cuando apliquen:',
+    '',
+    'infocontratobloque',
+    'fecha dd/mm/aaaa HH:MM',
+    'origen ...',
+    'destino ...',
+    'traslado si',
+    'pasajeros N',
+    'unidad ...',
+    'vuelo ...',
+    'pasajero ...',
+    'cliente ...',
+    'precio 0',
+    'iva 3',
+    'itinerario ...',
+    '',
+    'Reglas:',
+    '- Hora en 24h (2:44pm → 14:44). Año siempre explícito.',
+    '- Normaliza lugares (Midtonw → Hilton Midtown, Aeropuerto GDL).',
+    '- traslado si casi siempre (aeropuerto↔hotel/oficina).',
+    '- iva: 1 = sumar IVA, 2 = precio ya incluye IVA, 3 = sin IVA.',
+    '- Si mencionan Suburban/Sprinter etc., ponlo en unidad.',
+    '- itinerario = vuelo + nombres de pasajeros (+ parada extra si aplica).',
+    '- No inventes precio; si no viene, usa precio 0.',
+    '- No mezcles varios servicios en el mismo bloque.',
+    '- Responde solo con los bloques, sin explicación.',
+    '',
+    '--- EJEMPLO DE SALIDA ---',
+    '',
+    'infocontratobloque',
+    'fecha 13/12/2026 14:23',
+    'origen Aeropuerto GDL',
+    'destino Hilton Midtown',
+    'traslado si',
+    'pasajeros 1',
+    'unidad Suburban',
+    'vuelo AM793',
+    'pasajero Hector Echeverria',
+    'cliente NAD Global',
+    'precio 0',
+    'iva 3',
+    'itinerario Vuelo AM793 · Hector Echeverria'
+  ].join('\n');
+}
+
 function helpText() {
   return [
     '🚌 *RK Bot*',
     '',
     '*Contratos* → `/contrato`',
-    '• Fecha/hora ida, origen, destino',
-    '• ¿Traslado? / regreso / calendario 1 o 2 eventos',
-    '• Itinerario, pasajeros, precio+IVA, anticipo',
+    '• Guía paso a paso',
+    '',
+    '*Bloque rápido*',
+    '• `/infocontratobloque` → formato + ejemplo',
+    '• `/promptbloque` → prompt completo para otra IA',
+    '• Pegas 1 bloque limpio → crea 1 contrato',
     '',
     '*Mantenimiento* → `/mant`',
-    '• Elige unidad → ve hechos y próximos',
-    '• Solo odómetro, o registra servicio (pieza, taller, costo)',
+    '• Unidades, odómetro, servicios',
     '',
-    'Comandos: /contrato  /mant  /cancelar  /ayuda'
+    'Comandos: /contrato  /infocontratobloque  /promptbloque  /mant  /cancelar  /ayuda'
   ].join('\n');
 }
 
@@ -255,6 +500,9 @@ module.exports = {
   isAffirmative,
   isNegative,
   parseContractMessage,
+  parseInfoContratoBloque,
+  infoContratoBloqueHelp,
+  infoContratoBloquePrompt,
   helpText,
   IVA_RATE,
   calcIvaFromSubtotal,

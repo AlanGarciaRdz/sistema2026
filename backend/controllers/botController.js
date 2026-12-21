@@ -3,6 +3,9 @@ const { ensureContractAdminRefs } = require('../utils/ensureContractAdminRefs');
 const {
   generateContractNumber,
   parseContractMessage,
+  parseInfoContratoBloque,
+  infoContratoBloqueHelp,
+  infoContratoBloquePrompt,
   helpText,
   resolvePriceWithIva,
   calcIvaFromSubtotal
@@ -152,16 +155,19 @@ async function createQuickContract(payload) {
     calendarEventMode = 'dual';
   }
 
+  if (payload.unitType && !unitType) unitType = payload.unitType;
+  if (payload.unidad && !unitType) unitType = String(payload.unidad).trim();
+
   const notesObj = {
     mode: 'contrato',
-    contactName: payload.client_name || payload.contact_name || '',
+    contactName: payload.contact_name || payload.client_name || '',
     contactPhone: payload.contact_phone || '',
     departureTime: departureTime || '',
     returnTime: returnTime || '',
     unitType: unitType || '',
     vehicle: vehicle || null,
     uiNotes: payload.notes_text || 'Creado desde bot',
-    source: 'telegram_bot',
+    source: payload.source_block || 'telegram_bot',
     isTraslado,
     calendarEventMode
   };
@@ -461,13 +467,53 @@ async function handleTelegramText(message) {
     return { handled: true };
   }
 
+  if (
+    cmd === '/promptbloque' ||
+    cmd === 'promptbloque' ||
+    cmd === '/prompt' ||
+    cmd === 'prompt'
+  ) {
+    // Sin Markdown: el prompt debe copiarse tal cual a otra IA
+    await telegramSendMessage(chatId, infoContratoBloquePrompt(), { parse_mode: undefined });
+    return { handled: true, prompt: true };
+  }
+
   if (cmd === '/cancelar' || cmd === 'cancelar') {
     clearSession(chatId);
     await telegramSendMessage(chatId, 'Listo, cancelado. Escribe /contrato o /mant.');
     return { handled: true };
   }
 
-  // Bloque completo en un solo mensaje (atajo)
+  // Bloque limpio: infocontratobloque / servicio (1 mensaje = 1 contrato)
+  if (
+    cmd.startsWith('infocontratobloque') ||
+    cmd.startsWith('/infocontratobloque') ||
+    ((cmd.startsWith('servicio') || cmd.startsWith('/servicio')) && text.includes('\n'))
+  ) {
+    clearSession(chatId);
+    if (!text.includes('\n') || !/origen|destino/i.test(text)) {
+      await telegramSendMessage(chatId, infoContratoBloqueHelp());
+      return { handled: true, help: true };
+    }
+    const parsed = parseInfoContratoBloque(text);
+    if (!parsed.ok) {
+      await telegramSendMessage(
+        chatId,
+        `❌ ${parsed.error}\n\nEscribe /infocontratobloque para ver el formato.`
+      );
+      return { handled: true, error: parsed.error };
+    }
+    try {
+      const result = await createQuickContract(parsed.data);
+      await telegramSendMessage(chatId, formatContractReply(result));
+      return { handled: true, contract: result.contract, block: true };
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error al crear: ${err.message}`);
+      return { handled: true, error: err.message };
+    }
+  }
+
+  // Bloque legado: contrato + líneas
   if (
     (cmd.startsWith('contrato') || cmd.startsWith('/contrato')) &&
     text.includes('\n') &&
@@ -521,7 +567,7 @@ async function handleTelegramText(message) {
 
   await telegramSendMessage(
     chatId,
-    'No entendí. Escribe */contrato*, */mant* o */ayuda*.'
+    'No entendí. Escribe */contrato*, */infocontratobloque*, */promptbloque*, */mant* o */ayuda*.'
   );
   return { handled: true, reason: 'unknown' };
 }

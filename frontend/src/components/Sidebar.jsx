@@ -84,32 +84,34 @@ const Sidebar = ({ isCollapsed = false, onToggleCollapse }) => {
 
       {/* Sidebar */}
       <aside
-        className={`fixed top-0 left-0 h-full bg-slate-800 text-white transition-all duration-300 z-40 ${
+        className={`fixed top-0 left-0 h-dvh bg-slate-800 text-white transition-all duration-300 z-40 ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         } lg:translate-x-0 ${
           isCollapsed ? 'lg:w-0 lg:overflow-hidden' : 'w-64'
         }`}
       >
-        <div className="p-6 w-64">
-          <div className="flex items-center justify-between mb-8">
-            <h1 className="text-2xl font-bold">Sistema RK</h1>
-            {/* Desktop: collapse/expand button */}
-            {onToggleCollapse && (
-              <button
-                onClick={onToggleCollapse}
-                className="hidden lg:flex p-2 rounded-lg text-gray-300 hover:bg-slate-700 hover:text-white transition-colors"
-                title={isCollapsed ? 'Mostrar menú' : 'Ocultar menú'}
-              >
-                {isCollapsed ? (
-                  <PanelLeft size={22} />
-                ) : (
-                  <PanelLeftClose size={22} />
-                )}
-              </button>
-            )}
+        <div className="flex h-full w-64 flex-col">
+          <div className="shrink-0 px-6 pt-16 pb-4 lg:pt-6">
+            <div className="flex items-center justify-between">
+              <h1 className="text-2xl font-bold">Sistema RK</h1>
+              {/* Desktop: collapse/expand button */}
+              {onToggleCollapse && (
+                <button
+                  onClick={onToggleCollapse}
+                  className="hidden lg:flex p-2 rounded-lg text-gray-300 hover:bg-slate-700 hover:text-white transition-colors"
+                  title={isCollapsed ? 'Mostrar menú' : 'Ocultar menú'}
+                >
+                  {isCollapsed ? (
+                    <PanelLeft size={22} />
+                  ) : (
+                    <PanelLeftClose size={22} />
+                  )}
+                </button>
+              )}
+            </div>
           </div>
-          <nav>
-            <ul className="space-y-2">
+          <nav className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6">
+            <ul className="space-y-2 pb-2">
               {menuItems.map((item) => {
                 const Icon = item.icon;
                 const active = isActive(item.path);
@@ -132,7 +134,7 @@ const Sidebar = ({ isCollapsed = false, onToggleCollapse }) => {
               })}
             </ul>
           </nav>
-          <div className="mt-10 pt-6 border-t border-slate-700">
+          <div className="shrink-0 border-t border-slate-700 px-6 py-4">
             <button
               type="button"
               onClick={handleLogout}

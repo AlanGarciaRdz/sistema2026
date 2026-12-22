@@ -54,7 +54,8 @@ export const updatePayment = (id, data) => api.put(`/payments/${id}`, data);
 export const deletePayment = (id) => api.delete(`/payments/${id}`);
 
 // Payment Accounts
-export const getPaymentAccounts = () => api.get('/payment-accounts');
+export const getPaymentAccounts = (params) => api.get('/payment-accounts', { params });
+export const getBusinessUnits = () => api.get('/payment-accounts/units/list');
 export const getPaymentAccountById = (id) => api.get(`/payment-accounts/${id}`);
 export const createPaymentAccount = (data) => api.post('/payment-accounts', data);
 export const updatePaymentAccount = (id, data) => api.put(`/payment-accounts/${id}`, data);

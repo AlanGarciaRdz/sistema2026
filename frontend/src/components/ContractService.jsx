@@ -1204,7 +1204,6 @@ const ContractService = ({
                         {paymentAccounts.map((a) => (
                           <option key={a.id} value={a.id}>
                             {a.account_name || a.account_code}
-                            {a.business_unit ? ` · ${a.business_unit}` : ''}
                           </option>
                         ))}
                       </select>

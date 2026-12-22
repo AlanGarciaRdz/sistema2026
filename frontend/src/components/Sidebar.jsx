@@ -48,7 +48,7 @@ const Sidebar = ({ isCollapsed = false, onToggleCollapse }) => {
     { path: '/documentation', label: 'Documentación', icon: BookOpen },
     { path: '/assignments', label: 'Asignaciones', icon: Calendar },
     { path: '/trips', label: 'Viajes', icon: Calendar },
-    { path: '/payment-accounts', label: 'Cuentas de Pago', icon: CreditCard },
+    { path: '/payment-accounts', label: 'Cuentas de caja', icon: CreditCard },
   ];
 
   const isActive = (path) => location.pathname === path;

@@ -5,9 +5,12 @@ import { getMonthToDateRange } from '../utils/formatDateLocal';
 import Header from '../components/Header';
 import Loading from '../components/Loading';
 import Toast from '../components/Toast';
-import AccountsBusinessUnitStackedBar from '../components/AccountsBusinessUnitStackedBar';
 import ExpensesByTypePieChart from '../components/ExpensesByTypePieChart';
-import { Users, DollarSign, Receipt, CreditCard, Landmark, Wallet, Bus, BadgePercent, TrendingUp, Building2 } from 'lucide-react';
+import { BUSINESS_UNITS } from '../utils/businessUnits';
+import { Users, DollarSign, Receipt, Landmark, Wallet, Bus, BadgePercent, TrendingUp, Building2 } from 'lucide-react';
+
+const unitLabel = (value) =>
+  BUSINESS_UNITS.find((unit) => unit.value === value)?.label || value;
 
 const Dashboard = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -61,7 +64,8 @@ const Dashboard = () => {
   const metrics = data?.metrics || {};
   const recentContracts = data?.recentContracts || [];
   const upcomingAssignments = data?.upcomingAssignments || [];
-  const accountsByBusinessUnit = data?.accountsByBusinessUnit || [];
+  const cashAccounts = data?.cashAccounts || data?.accountsByBusinessUnit?.[0]?.accounts || [];
+  const flowByUnit = data?.flowByUnit || [];
   const accountsByBank = data?.accountsByBank || [];
   const expensesByType = data?.expensesByType || [];
 
@@ -98,6 +102,10 @@ const Dashboard = () => {
   const expensesChartPeriodLabel = hasDateRange
     ? `Período: ${dateStart} a ${dateEnd}`
     : 'Mes calendario hasta hoy (misma base que la tarjeta de egresos)';
+  const totalAllAccounts = accountsByBank.reduce(
+    (sum, group) => sum + (Number(group.totalBalance) || 0),
+    0
+  );
 
   return (
     <div className="p-6">
@@ -297,7 +305,16 @@ const Dashboard = () => {
       {/* Saldo agrupado por banco / institución */}
       {accountsByBank.length > 0 && (
         <div className="mb-8">
-          <h2 className="text-xl font-semibold text-gray-900 mb-1">Saldo por grupo (banco)</h2>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-1">
+            <h2 className="text-xl font-semibold text-gray-900">Saldo por grupo (banco)</h2>
+            <p
+              className={`text-2xl font-bold tabular-nums ${
+                totalAllAccounts >= 0 ? 'text-emerald-700' : 'text-red-600'
+              }`}
+            >
+              Total {formatCurrency(totalAllAccounts)}
+            </p>
+          </div>
           <p className="text-sm text-gray-500 mb-4">
             Suma de todas las cuentas activas con el mismo banco. {accountsSubtitle}
           </p>
@@ -335,40 +352,73 @@ const Dashboard = () => {
         </div>
       )}
 
-      {/* Cuentas por Unidad de Negocio */}
-      {accountsByBusinessUnit.length > 0 && (
+      {cashAccounts.length > 0 && (
         <div className="mb-8">
-          <h2 className="text-xl font-semibold text-gray-900 mb-1">Cuentas por Unidad de Negocio</h2>
-          <p className="text-sm text-gray-500 mb-4">{accountsSubtitle}</p>
-          <AccountsBusinessUnitStackedBar
-            accountsByBusinessUnit={accountsByBusinessUnit}
-            formatCurrency={formatCurrency}
-          />
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {accountsByBusinessUnit.map((unit) => (
-              <div key={unit.businessUnit} className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
-                <div className="bg-gray-50 px-6 py-3 border-b border-gray-200 flex items-center justify-between">
-                  <h3 className="font-semibold text-gray-900 flex items-center gap-2">
-                    <CreditCard size={20} className="text-gray-600" />
-                    {unit.businessUnit}
-                  </h3>
-                  <span className="text-lg font-bold text-gray-900">{formatCurrency(unit.totalBalance)}</span>
-                </div>
-                <div className="p-4 divide-y divide-gray-100">
-                  {unit.accounts.map((acc) => (
-                    <div key={acc.id} className="py-2 flex justify-between items-center">
-                      <div>
-                        <p className="font-medium text-gray-900">{acc.account_name}</p>
-                        <p className="text-xs text-gray-500">{acc.bank_name || '-'}</p>
-                      </div>
-                      <span className={`font-semibold ${acc.balance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                        {formatCurrency(acc.balance)}
-                      </span>
+          <h2 className="text-xl font-semibold text-gray-900 mb-1">Saldos de caja</h2>
+          <p className="text-sm text-gray-500 mb-4">Cuentas reales de banco y efectivo. {accountsSubtitle}</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {cashAccounts.map((acc) => {
+              const unitBalances = Array.isArray(acc.unitBalances) ? acc.unitBalances : [];
+              const showUnits = unitBalances.length > 0;
+              return (
+                <div key={acc.id} className="bg-white rounded-lg border border-gray-200 shadow-sm p-5">
+                  <p className="font-medium text-gray-900">{acc.account_name}</p>
+                  <p className="text-xs text-gray-500 mb-2">
+                    {acc.bank_name || '—'}
+                    {String(acc.fund_kind || '').toLowerCase() === 'inversion' ? ' · Inversión' : ''}
+                  </p>
+                  <p className={`text-2xl font-bold tabular-nums ${acc.balance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                    {formatCurrency(acc.balance)}
+                  </p>
+                  {showUnits && (
+                    <div className="mt-3 border-t border-gray-100 pt-3 space-y-1.5">
+                      <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                        Desglose por unidad
+                      </p>
+                      {unitBalances.map((unit) => (
+                        <div key={`${acc.id}-${unit.businessUnit}`} className="flex items-center justify-between gap-3 text-sm">
+                          <span className="text-gray-600">{unitLabel(unit.businessUnit)}</span>
+                          <span className={`tabular-nums font-medium ${unit.balance >= 0 ? 'text-gray-900' : 'text-red-600'}`}>
+                            {formatCurrency(unit.balance)}
+                          </span>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {flowByUnit.length > 0 && (
+        <div className="mb-8">
+          <h2 className="text-xl font-semibold text-gray-900 mb-1">Movimiento por unidad</h2>
+          <p className="text-sm text-gray-500 mb-4">Ingresos y egresos etiquetados por unidad de negocio.</p>
+          <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
+            <table className="min-w-full divide-y divide-gray-200">
+              <thead className="bg-gray-50">
+                <tr>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase">Unidad</th>
+                  <th className="px-4 py-3 text-right text-xs font-semibold text-gray-700 uppercase">Ingresos</th>
+                  <th className="px-4 py-3 text-right text-xs font-semibold text-gray-700 uppercase">Egresos</th>
+                  <th className="px-4 py-3 text-right text-xs font-semibold text-gray-700 uppercase">Neto</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {flowByUnit.map((row) => (
+                  <tr key={row.businessUnit}>
+                    <td className="px-4 py-2 text-sm text-gray-900">{row.businessUnit}</td>
+                    <td className="px-4 py-2 text-sm text-right tabular-nums text-emerald-700">{formatCurrency(row.income)}</td>
+                    <td className="px-4 py-2 text-sm text-right tabular-nums text-red-600">{formatCurrency(row.expenses)}</td>
+                    <td className={`px-4 py-2 text-sm text-right tabular-nums font-semibold ${row.net >= 0 ? 'text-gray-900' : 'text-red-600'}`}>
+                      {formatCurrency(row.net)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

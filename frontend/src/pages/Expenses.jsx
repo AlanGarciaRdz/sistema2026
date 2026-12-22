@@ -17,6 +17,7 @@ import Button from '../components/Button';
 import Loading from '../components/Loading';
 import Toast from '../components/Toast';
 import { matchesAmountSearch } from '../utils/matchesAmountSearch';
+import { BUSINESS_UNIT_OPTIONS, unitFromContract } from '../utils/businessUnits';
 
 /** Primer y último día del mes local (YYYY-MM-DD). */
 const getCalendarMonthRange = (d = new Date()) => {
@@ -89,6 +90,7 @@ const Expenses = () => {
   /** Lista de gastos a validar en el modal (uno o varios); null = cerrado */
   const [validateTargets, setValidateTargets] = useState(null);
   const [validateAccountId, setValidateAccountId] = useState('');
+  const [validateBusinessUnit, setValidateBusinessUnit] = useState('');
   const [validateModalAccountSearch, setValidateModalAccountSearch] = useState('');
   const [validatingBulk, setValidatingBulk] = useState(false);
   /** IDs marcados en la vista pendiente (chkbox) */
@@ -355,6 +357,9 @@ const Expenses = () => {
   const openValidateModal = (expense) => {
     setValidateTargets([expense]);
     setValidateAccountId('');
+    setValidateBusinessUnit(expense.business_unit || unitFromContract(
+      contracts.find((c) => String(c.id) === String(expense.contract_id))
+    ) || '');
     setValidateModalAccountSearch('');
   };
 
@@ -366,6 +371,7 @@ const Expenses = () => {
     }
     setValidateTargets(rows);
     setValidateAccountId('');
+    setValidateBusinessUnit(rows[0]?.business_unit || '');
     setValidateModalAccountSearch('');
   };
 
@@ -399,7 +405,11 @@ const Expenses = () => {
       const validatedIds = validateTargets.map((t) => t.id);
       const results = await Promise.allSettled(
         validateTargets.map((exp) =>
-          validateExpense(exp.id, { action: 'approve', payment_account_id: accountId })
+          validateExpense(exp.id, {
+            action: 'approve',
+            payment_account_id: accountId,
+            business_unit: validateBusinessUnit || exp.business_unit || null
+          })
         )
       );
       const ok = results.filter((r) => r.status === 'fulfilled').length;
@@ -979,7 +989,14 @@ const Expenses = () => {
           <FormSelect
             label="Contrato (opcional - dejar vacío para gastos de empresa)"
             value={formData.contract_id}
-            onChange={(e) => setFormData({ ...formData, contract_id: e.target.value })}
+            onChange={(e) => {
+              const contract_id = e.target.value;
+              const next = { ...formData, contract_id };
+              const contract = contracts.find((c) => String(c.id) === String(contract_id));
+              const unit = unitFromContract(contract);
+              if (unit) next.business_unit = unit;
+              setFormData(next);
+            }}
             options={filteredContractOptions}
           />
           {contractSearch && filteredContractOptions.length === 0 && (
@@ -1039,7 +1056,7 @@ const Expenses = () => {
             <input
               id="expense-payment-account-search"
               type="search"
-              placeholder="Ej: Crafter25, BBVA, número de cuenta…"
+              placeholder="Nombre, código, banco…"
               value={paymentAccountSearch}
               onChange={(e) => setPaymentAccountSearch(e.target.value)}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent"
@@ -1144,11 +1161,11 @@ const Expenses = () => {
             />
           )}
 
-          <FormInput
-            label="Unidad de Negocio"
+          <FormSelect
+            label="Unidad de negocio (de quién es el gasto)"
             value={formData.business_unit}
             onChange={(e) => setFormData({ ...formData, business_unit: e.target.value })}
-            placeholder="Ej: Transit, Turismo..."
+            options={[{ value: '', label: '— Seleccione unidad —' }, ...BUSINESS_UNIT_OPTIONS]}
           />
 
           <FormInput
@@ -1253,6 +1270,12 @@ const Expenses = () => {
                 required
               />
             </div>
+            <FormSelect
+              label="Unidad de negocio"
+              value={validateBusinessUnit}
+              onChange={(e) => setValidateBusinessUnit(e.target.value)}
+              options={[{ value: '', label: '— Conservar / sin unidad —' }, ...BUSINESS_UNIT_OPTIONS]}
+            />
             <div className="flex justify-end gap-3 pt-4 border-t">
               <Button
                 variant="secondary"

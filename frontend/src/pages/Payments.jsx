@@ -21,6 +21,7 @@ import jsPDF from 'jspdf';
 import { FileDown, ArrowLeftRight } from 'lucide-react';
 import { matchesAmountSearch } from '../utils/matchesAmountSearch';
 import { formatDateLocal, toYmdLocal } from '../utils/formatDateLocal';
+import { BUSINESS_UNIT_OPTIONS, unitFromContract } from '../utils/businessUnits';
 
 /** Primer y último día del mes local (YYYY-MM-DD). */
 const getCalendarMonthRange = (d = new Date()) => {
@@ -83,6 +84,7 @@ const Payments = () => {
     fromAccountId: '',
     toAccountId: '',
     amount: '',
+    businessUnit: '',
     transferDate: new Date().toISOString().split('T')[0],
     note: ''
   });
@@ -103,6 +105,7 @@ const Payments = () => {
     amount: '',
     paymentMethod: 'Efectivo',
     accountId: '',
+    businessUnit: '',
     paymentDate: new Date().toISOString().split('T')[0],
     invoiceNumber: ''
   });
@@ -159,6 +162,7 @@ const Payments = () => {
       fromAccountId: '',
       toAccountId: '',
       amount: '',
+      businessUnit: '',
       transferDate: new Date().toISOString().split('T')[0],
       note: ''
     });
@@ -178,11 +182,16 @@ const Payments = () => {
       setToast({ message: 'Indique un monto válido', type: 'error' });
       return;
     }
+    if (!transferForm.businessUnit) {
+      setToast({ message: 'Seleccione la unidad de negocio', type: 'error' });
+      return;
+    }
     try {
       await createAccountTransfer({
         from_account_id: fromId,
         to_account_id: toId,
         amount: amt,
+        business_unit: transferForm.businessUnit,
         transfer_date: transferForm.transferDate,
         note: transferForm.note || null
       });
@@ -226,6 +235,7 @@ const Payments = () => {
       amount: '',
       paymentMethod: 'Efectivo',
       accountId: '',
+      businessUnit: '',
       paymentDate: new Date().toISOString().split('T')[0],
       invoiceNumber: ''
     });
@@ -258,6 +268,7 @@ const Payments = () => {
       amount: payment.amount || '',
       paymentMethod: payment.payment_method || 'Efectivo',
       accountId: payment.payment_account_id || '',
+      businessUnit: payment.business_unit || '',
       paymentDate: payment.payment_date ? payment.payment_date.split('T')[0] : new Date().toISOString().split('T')[0],
       invoiceNumber: payment.invoice_number || ''
     });
@@ -289,6 +300,7 @@ const Payments = () => {
         amount: parseFloat(formData.amount),
         payment_method: formData.paymentMethod,
         payment_account_id: formData.accountId || null,
+        business_unit: formData.businessUnit || null,
         payment_date: formData.paymentDate,
         invoice_number: formData.invoiceNumber || null,
         iva_amount: null,
@@ -648,6 +660,7 @@ const Payments = () => {
     { header: 'Monto', render: (row) => formatCurrency(row.amount) },
     { header: 'Método', accessor: 'payment_method' },
     { header: 'Cuenta', accessor: 'account_name' },
+    { header: 'Unidad', accessor: 'business_unit' },
     { header: 'Fecha', render: (row) => formatDate(row.payment_date) },
     { header: 'Factura', accessor: 'invoice_number' }
   ];
@@ -851,7 +864,16 @@ const Payments = () => {
                 <FormSelect
                   label={formData.sourceType === 'quote' ? 'Seleccionar Cotización' : 'Seleccionar Contrato'}
                   value={formData.sourceId}
-                  onChange={(e) => setFormData({ ...formData, sourceId: e.target.value })}
+                  onChange={(e) => {
+                    const sourceId = e.target.value;
+                    const next = { ...formData, sourceId };
+                    if (formData.sourceType === 'contract') {
+                      const contract = contracts.find((c) => String(c.id) === String(sourceId));
+                      const unit = unitFromContract(contract);
+                      if (unit) next.businessUnit = unit;
+                    }
+                    setFormData(next);
+                  }}
                   options={getSourceOptions()}
                   required
                 />
@@ -946,6 +968,13 @@ const Payments = () => {
             </div>
           </div>
 
+          <FormSelect
+            label="Unidad de negocio (de quién es el dinero)"
+            value={formData.businessUnit}
+            onChange={(e) => setFormData({ ...formData, businessUnit: e.target.value })}
+            options={[{ value: '', label: '— Seleccione unidad —' }, ...BUSINESS_UNIT_OPTIONS]}
+          />
+
           <div className="grid grid-cols-2 gap-4">
             {/* Payment Date */}
             <FormInput
@@ -1008,8 +1037,9 @@ const Payments = () => {
         <form onSubmit={handleSubmitTransfer} className="space-y-4">
           <p className="text-sm text-gray-600">
             Registra un traspaso: se descuenta el monto de la cuenta origen y se abona en la
-            destino. No cuenta como ingreso de operación en el dashboard (solo mueve saldo entre
-            cuentas). También aparece un egreso en Egresos vinculado a la misma operación.
+            destino. La misma unidad de negocio sale de una cuenta y entra a la otra. No cuenta
+            como ingreso de operación (solo mueve saldo entre cuentas). También aparece un egreso
+            en Egresos vinculado a la misma operación.
           </p>
           <div>
             <label
@@ -1048,6 +1078,15 @@ const Payments = () => {
               setTransferForm({ ...transferForm, toAccountId: e.target.value })
             }
             options={transferAccountDropdownOptions}
+            required
+          />
+          <FormSelect
+            label="Unidad de negocio"
+            value={transferForm.businessUnit}
+            onChange={(e) =>
+              setTransferForm({ ...transferForm, businessUnit: e.target.value })
+            }
+            options={[{ value: '', label: '— Seleccione unidad —' }, ...BUSINESS_UNIT_OPTIONS]}
             required
           />
           <div className="grid grid-cols-2 gap-4">

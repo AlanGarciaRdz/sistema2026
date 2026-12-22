@@ -38,6 +38,7 @@ import {
 } from '../utils/formatDateLocal';
 import { sortContractsByStartSchedule } from '../utils/contractScheduleSort';
 import { buildDriverPortalUrl } from '../utils/driverPortalUrl';
+import { vehicleToBusinessUnit } from '../utils/businessUnits';
 import {
   getPrimaryDriverNames,
   getAssignmentsForContract
@@ -319,7 +320,8 @@ const Contracts = () => {
             payment_date: anticipo.payment_date || new Date().toISOString().slice(0, 10),
             invoice_number: null,
             iva_amount: null,
-            notes: null
+            notes: null,
+            business_unit: vehicleToBusinessUnit(payload.vehicle) || null
           });
           anticipoLogged = true;
         }

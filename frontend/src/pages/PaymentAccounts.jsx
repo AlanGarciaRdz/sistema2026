@@ -21,6 +21,7 @@ const PaymentAccounts = () => {
     account_type: '',
     bank_name: '',
     business_unit: '',
+    fund_kind: 'operativa',
     status: 'Active',
     notes: ''
   });
@@ -67,6 +68,7 @@ const PaymentAccounts = () => {
       account_type: account.account_type || '',
       bank_name: account.bank_name || '',
       business_unit: account.business_unit || '',
+      fund_kind: account.fund_kind || 'operativa',
       status: account.status || 'Active',
       notes: account.notes || ''
     });
@@ -92,6 +94,7 @@ const PaymentAccounts = () => {
       account_type: '',
       bank_name: '',
       business_unit: '',
+      fund_kind: 'operativa',
       status: 'Active',
       notes: ''
     });
@@ -103,7 +106,7 @@ const PaymentAccounts = () => {
     { header: 'Nombre', accessor: 'account_name' },
     { header: 'Tipo', accessor: 'account_type' },
     { header: 'Banco', accessor: 'bank_name' },
-    { header: 'Unidad de Negocio', accessor: 'business_unit' },
+    { header: 'Tipo fondo', accessor: 'fund_kind' },
     { 
       header: 'Estado', 
       accessor: 'status',
@@ -123,7 +126,7 @@ const PaymentAccounts = () => {
   return (
     <div className="p-6">
       <Header
-        title="Cuentas de Pago"
+        title="Cuentas de caja"
         buttonText="+ Nueva Cuenta"
         onButtonClick={() => setIsModalOpen(true)}
       />
@@ -173,11 +176,15 @@ const PaymentAccounts = () => {
             value={formData.bank_name}
             onChange={(e) => setFormData({ ...formData, bank_name: e.target.value })}
           />
-          <FormInput
-            label="Unidad de Negocio"
-            id="business_unit"
-            value={formData.business_unit}
-            onChange={(e) => setFormData({ ...formData, business_unit: e.target.value })}
+          <FormSelect
+            label="Fondo"
+            id="fund_kind"
+            value={formData.fund_kind || 'operativa'}
+            onChange={(e) => setFormData({ ...formData, fund_kind: e.target.value })}
+            options={[
+              { value: 'operativa', label: 'Operativa' },
+              { value: 'inversion', label: 'Inversión' }
+            ]}
           />
           <FormSelect
             label="Estado"

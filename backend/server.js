@@ -27,6 +27,8 @@ const vehicleReportPortalRoutes = require('./routes/vehicleReportPortal');
 const reportsRoutes = require('./routes/reports');
 const companyDocumentsRoutes = require('./routes/companyDocuments');
 const botRoutes = require('./routes/bot');
+const { ensureCashAccounts } = require('./utils/ensureCashAccounts');
+const { ensureOpeningBalances } = require('./utils/ensureOpeningBalances');
 
 // Use routes
 app.use('/api/clients', clientsRoutes);
@@ -59,9 +61,17 @@ app.use((err, req, res, next) => {
 });
 
 // Start server
-app.listen(PORT, () => {
-  console.log(`Server is running on port ${PORT}`);
-  console.log(`API available at http://localhost:${PORT}/api`);
-});
+ensureCashAccounts()
+  .then(() => ensureOpeningBalances())
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`Server is running on port ${PORT}`);
+      console.log(`API available at http://localhost:${PORT}/api`);
+    });
+  })
+  .catch((err) => {
+    console.error('No se pudo consolidar cuentas de caja:', err);
+    process.exit(1);
+  });
 
 module.exports = app;

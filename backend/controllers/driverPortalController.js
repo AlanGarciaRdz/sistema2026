@@ -13,6 +13,8 @@ const PAYMENT_METHODS = [
 ];
 
 /** Valida cuenta activa; devuelve id y unidad de negocio. */
+const { vehicleCodeToBusinessUnit } = require('../utils/businessUnits');
+
 const resolvePaymentAccountId = async (payment_account_id) => {
   if (payment_account_id == null || payment_account_id === '') {
     return { accountId: null, businessUnit: null };
@@ -22,8 +24,9 @@ const resolvePaymentAccountId = async (payment_account_id) => {
     return { error: 'Cuenta bancaria no válida' };
   }
   const acc = await pool.query(
-    `SELECT id, business_unit FROM payment_accounts
-     WHERE id = $1 AND (status IS NULL OR status = 'Active')`,
+    `SELECT id FROM payment_accounts
+     WHERE id = $1 AND (status IS NULL OR status ILIKE 'active')
+       AND COALESCE(is_cash_account, TRUE) = TRUE`,
     [parsed]
   );
   if (acc.rows.length === 0) {
@@ -31,9 +34,24 @@ const resolvePaymentAccountId = async (payment_account_id) => {
   }
   return {
     accountId: parsed,
-    businessUnit: acc.rows[0].business_unit || null
+    businessUnit: null
   };
 };
+
+async function resolveContractBusinessUnit(contract) {
+  const assigned = await pool.query(
+    `SELECT v.vehicle_code
+     FROM assignments a
+     JOIN vehicles v ON v.id = a.vehicle_id
+     WHERE a.contract_id = $1
+     ORDER BY a.id ASC
+     LIMIT 1`,
+    [contract.id]
+  );
+  const fromVehicle = vehicleCodeToBusinessUnit(assigned.rows[0]?.vehicle_code);
+  if (fromVehicle) return fromVehicle;
+  return vehicleCodeToBusinessUnit(contract.vehicle_name) || null;
+}
 
 const getContractByNumber = async (contractNumber) => {
   const r = await pool.query(
@@ -150,8 +168,9 @@ const getDriverPortal = async (req, res) => {
     const accountsResult = await pool.query(
       `SELECT id, account_code, account_name, bank_name, business_unit
        FROM payment_accounts
-       WHERE status IS NULL OR status = 'Active'
-       ORDER BY account_code`
+       WHERE (status IS NULL OR status ILIKE 'active')
+         AND COALESCE(is_cash_account, TRUE) = TRUE
+       ORDER BY account_name`
     );
 
     res.json({
@@ -193,7 +212,8 @@ const postDriverExpense = async (req, res) => {
     if (accountResolved.error) {
       return res.status(400).json({ success: false, error: accountResolved.error });
     }
-    const { accountId, businessUnit } = accountResolved;
+    const { accountId } = accountResolved;
+    const businessUnit = await resolveContractBusinessUnit(contract);
     const validationStatus = accountId ? 'approved' : 'pending';
 
     const expenseNotes = JSON.stringify({
@@ -262,7 +282,8 @@ const putDriverExpense = async (req, res) => {
     if (accountResolved.error) {
       return res.status(400).json({ success: false, error: accountResolved.error });
     }
-    const { accountId, businessUnit } = accountResolved;
+    const { accountId } = accountResolved;
+    const businessUnit = (await resolveContractBusinessUnit(contract)) || row.business_unit;
     const validationStatus = accountId ? 'approved' : 'pending';
 
     const expenseNotes = JSON.stringify({
@@ -375,7 +396,8 @@ const postDriverExpensesBulk = async (req, res) => {
     if (accountResolved.error) {
       return res.status(400).json({ success: false, error: accountResolved.error });
     }
-    const { accountId, businessUnit } = accountResolved;
+    const { accountId } = accountResolved;
+    const businessUnit = await resolveContractBusinessUnit(contract);
     const validationStatus = accountId ? 'approved' : 'pending';
 
     const existingRes = await pool.query(
@@ -478,11 +500,12 @@ const postDriverPayment = async (req, res) => {
       extra_notes: notes || ''
     });
 
+    const businessUnit = await resolveContractBusinessUnit(contract);
     const result = await pool.query(
       `INSERT INTO payments (
         contract_id, contract_number, payment_type, amount, payment_method,
-        payment_account_id, payment_date, notes
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        payment_account_id, payment_date, notes, business_unit
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
       RETURNING *`,
       [
         contract.id,
@@ -492,7 +515,8 @@ const postDriverPayment = async (req, res) => {
         method,
         accountId,
         payment_date || new Date().toISOString().slice(0, 10),
-        payNotes
+        payNotes,
+        businessUnit
       ]
     );
 

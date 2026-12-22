@@ -32,7 +32,7 @@ async function getUpdates() {
 }
 
 async function loop() {
-  console.log('Telegram bot (polling) activo. Escribe /contrato o /ayuda desde el celular.');
+  console.log('Telegram bot (polling) activo. Escribe /contrato, /ingreso, /egreso, /transferencia, /caja, /grupos, /unidad o /ayuda.');
   if (!process.env.TELEGRAM_ALLOWED_USER_IDS) {
     console.warn(
       'AVISO: TELEGRAM_ALLOWED_USER_IDS vacío — cualquier usuario del bot puede crear contratos.'

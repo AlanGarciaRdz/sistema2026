@@ -4,6 +4,7 @@ const {
   EXPENSE_TYPE_INTERNAL,
   deletePairPaymentForExpense
 } = require('../utils/accountTransfers');
+const { resolveUnitForContractId, pickBusinessUnit } = require('../utils/resolveBusinessUnit');
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -170,18 +171,14 @@ const createExpense = async (req, res) => {
         const createdRows = [];
         const n = splitsArr.length;
         let idx = 0;
+        const bu = pickBusinessUnit(
+          business_unit,
+          contract_id ? await resolveUnitForContractId(contract_id) : null
+        );
         for (const ln of splitsArr) {
           idx += 1;
           const pid = parseInt(ln.payment_account_id, 10);
           const lineAmount = Number(ln.amount);
-          const buLookup = await client.query(
-            'SELECT business_unit FROM payment_accounts WHERE id = $1',
-            [pid]
-          );
-          const bu =
-            business_unit ||
-            buLookup.rows[0]?.business_unit ||
-            null;
           const noteStr = buildExpenseNotesForSplit(notes, groupId, idx, n);
           const ins = await client.query(
             `INSERT INTO expenses (
@@ -224,6 +221,10 @@ const createExpense = async (req, res) => {
   }
 
   try {
+    const unit = pickBusinessUnit(
+      business_unit,
+      contract_id ? await resolveUnitForContractId(contract_id) : null
+    );
     const result = await pool.query(
       `INSERT INTO expenses (
         contract_id, expense_type, amount, payment_account_id,
@@ -235,7 +236,7 @@ const createExpense = async (req, res) => {
         expense_type,
         amount,
         payment_account_id,
-        business_unit,
+        unit,
         expense_date,
         notes,
         req.body.validation_status,
@@ -257,7 +258,7 @@ const validateExpense = async (req, res) => {
     const { action, payment_account_id, business_unit } = req.body;
 
     const cur = await pool.query(
-      'SELECT id, validation_status FROM expenses WHERE id = $1',
+      'SELECT id, validation_status, business_unit, contract_id FROM expenses WHERE id = $1',
       [id]
     );
     if (cur.rows.length === 0) {
@@ -283,14 +284,11 @@ const validateExpense = async (req, res) => {
       return res.status(400).json({ success: false, error: 'Seleccione cuenta al aprobar' });
     }
 
-    let bu = business_unit || null;
-    if (!bu) {
-      const pa = await pool.query(
-        'SELECT business_unit FROM payment_accounts WHERE id = $1',
-        [payment_account_id]
-      );
-      bu = pa.rows[0]?.business_unit || null;
-    }
+    const bu = pickBusinessUnit(
+      business_unit,
+      cur.rows[0].business_unit ||
+        (cur.rows[0].contract_id ? await resolveUnitForContractId(cur.rows[0].contract_id) : null)
+    );
 
     const result = await pool.query(
       `UPDATE expenses SET
@@ -319,6 +317,10 @@ const updateExpense = async (req, res) => {
       business_unit, expense_date, notes, validation_status, driver_payment_method
     } = req.body;
     
+    const unit = pickBusinessUnit(
+      business_unit,
+      contract_id ? await resolveUnitForContractId(contract_id) : null
+    );
     const result = await pool.query(
       `UPDATE expenses SET
         contract_id = $1, expense_type = $2, amount = $3, payment_account_id = $4,
@@ -329,7 +331,7 @@ const updateExpense = async (req, res) => {
       WHERE id = $10
       RETURNING *`,
       [
-        contract_id, expense_type, amount, payment_account_id, business_unit, expense_date, notes,
+        contract_id, expense_type, amount, payment_account_id, unit, expense_date, notes,
         validation_status || null,
         driver_payment_method !== undefined ? driver_payment_method : null,
         id

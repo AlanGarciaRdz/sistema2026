@@ -487,7 +487,16 @@ function helpText() {
     '*Mantenimiento* → `/mant`',
     '• Unidades, odómetro, servicios',
     '',
-    'Comandos: /contrato  /infocontratobloque  /promptbloque  /mant  /cancelar  /ayuda'
+    '*Caja* → `/ingreso`  `/egreso`  `/transferencia`  `/caja`',
+    '• `/caja` grupos, cuentas y desglose por unidad',
+    '• `/grupos` saldo por banco',
+    '• `/unidad` totales por unidad',
+    '• `/unidad starex` total y en qué cuentas está',
+    '• `/transferencia` mueve dinero entre cuentas con una unidad',
+    '• Rápido: `/ingreso 1500 bbva transit`',
+    '• Rápido: `/transferencia 1500 de hey a bbva starex`',
+    '',
+    'Comandos: /contrato  /ingreso  /egreso  /transferencia  /caja  /grupos  /unidad  /mant  /cancelar  /ayuda'
   ].join('\n');
 }
 

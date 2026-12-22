@@ -25,7 +25,27 @@ const {
 const { patchVehicleMileage, postMaintenance } = require('../utils/botMaintenanceApi');
 const { clearSession } = require('../utils/botSessions');
 const { resolveDefaultVehicleForPassengers } = require('../utils/botVehicleResolve');
+const { vehicleCodeToBusinessUnit } = require('../utils/businessUnits');
 const { syncRowToGoogleCalendar } = require('./contractsController');
+const {
+  startCashWizard,
+  startTransferWizard,
+  startCashBalance,
+  handleCashText,
+  handleCashCallback,
+  hasActiveCashWizard,
+  tryQuickCash,
+  tryQuickTransfer
+} = require('../utils/botCashWizard');
+const {
+  saveCashMovement,
+  saveCashTransfer,
+  formatCashSaved,
+  formatTransferSaved,
+  formatBankGroups,
+  formatUnitBalances,
+  parseCashQuery
+} = require('../utils/botCashApi');
 
 async function findOrCreateClient(name, phone) {
   const cleanName = String(name || '').trim();
@@ -206,8 +226,8 @@ async function createQuickContract(payload) {
     const payRes = await pool.query(
       `INSERT INTO payments (
         contract_id, contract_number, payment_type, amount, payment_method,
-        payment_account_id, payment_date, invoice_number, iva_amount, notes
-      ) VALUES ($1, $2, $3, $4, $5, NULL, $6, NULL, NULL, $7)
+        payment_account_id, payment_date, invoice_number, iva_amount, notes, business_unit
+      ) VALUES ($1, $2, $3, $4, $5, NULL, $6, NULL, NULL, $7, $8)
       RETURNING *`,
       [
         contract.id,
@@ -216,7 +236,10 @@ async function createQuickContract(payload) {
         anticipoAmount,
         payload.payment_method || 'Efectivo',
         startDate,
-        JSON.stringify({ source: 'telegram_bot' })
+        JSON.stringify({ source: 'telegram_bot' }),
+        payload.business_unit ||
+          vehicleCodeToBusinessUnit(vehicle?.vehicle_code || payload.unitType) ||
+          null
       ]
     );
     payment = payRes.rows[0];
@@ -405,6 +428,26 @@ async function applyWizardResult(chatId, result) {
     return;
   }
 
+  if (result.createCash) {
+    try {
+      const saved = await saveCashMovement(result.createCash);
+      await telegramSendMessage(chatId, formatCashSaved(saved));
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error al guardar: ${err.message}`);
+    }
+    return;
+  }
+
+  if (result.createTransfer) {
+    try {
+      const saved = await saveCashTransfer(result.createTransfer);
+      await telegramSendMessage(chatId, formatTransferSaved(saved));
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error al transferir: ${err.message}`);
+    }
+    return;
+  }
+
   if (result.createMaintenance) {
     try {
       const d = result.createMaintenance;
@@ -447,7 +490,14 @@ async function applyWizardResult(chatId, result) {
 
   const extra = {};
   if (result.replyMarkup) extra.reply_markup = result.replyMarkup;
-  if (result.reply) await telegramSendMessage(chatId, result.reply, extra);
+  const replies = Array.isArray(result.replies)
+    ? result.replies
+    : result.reply
+      ? [result.reply]
+      : [];
+  for (const reply of replies) {
+    await telegramSendMessage(chatId, reply, extra);
+  }
 }
 
 async function handleTelegramText(message) {
@@ -480,7 +530,7 @@ async function handleTelegramText(message) {
 
   if (cmd === '/cancelar' || cmd === 'cancelar') {
     clearSession(chatId);
-    await telegramSendMessage(chatId, 'Listo, cancelado. Escribe /contrato o /mant.');
+    await telegramSendMessage(chatId, 'Listo, cancelado. Escribe /contrato, /mant, /ingreso o /egreso.');
     return { handled: true };
   }
 
@@ -542,6 +592,106 @@ async function handleTelegramText(message) {
     return { handled: true, wizard: true };
   }
 
+  const cashQuery = parseCashQuery(text);
+  const explicitCashCommand = /^\/?(caja|saldos|grupos|bancos|grupo|unidad(?:es)?)\b/i.test(text)
+    || /^(saldo por grupo)$/i.test(text);
+  if (cashQuery && explicitCashCommand) {
+    clearSession(chatId);
+    try {
+      if (cashQuery.type === 'caja') {
+        const result = await startCashBalance();
+        await applyWizardResult(chatId, result);
+      } else if (cashQuery.type === 'groups') {
+        await applyWizardResult(chatId, { replies: await formatBankGroups() });
+      } else if (cashQuery.type === 'units') {
+        await applyWizardResult(chatId, { replies: await formatUnitBalances({ kind: 'all' }) });
+      } else {
+        await applyWizardResult(chatId, { replies: await formatUnitBalances(cashQuery.match) });
+      }
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error caja: ${err.message}`);
+    }
+    return { handled: true };
+  }
+
+  if (cmd === '/movimiento' || cmd === 'movimiento' || cmd === '/caja-nuevo') {
+    clearSession(chatId);
+    try {
+      const result = await startCashWizard(chatId, null);
+      await applyWizardResult(chatId, result);
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error caja: ${err.message}`);
+    }
+    return { handled: true, wizard: true };
+  }
+
+  if (
+    cmd === '/ingreso' ||
+    cmd === 'ingreso' ||
+    cmd.startsWith('/ingreso ') ||
+    cmd.startsWith('ingreso ')
+  ) {
+    clearSession(chatId);
+    try {
+      const quick = await tryQuickCash(chatId, text);
+      if (quick) {
+        await applyWizardResult(chatId, quick);
+      } else {
+        const result = await startCashWizard(chatId, 'ingreso');
+        await applyWizardResult(chatId, result);
+      }
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error ingreso: ${err.message}`);
+    }
+    return { handled: true, wizard: true };
+  }
+
+  if (
+    cmd === '/transferencia' ||
+    cmd === 'transferencia' ||
+    cmd === '/traspaso' ||
+    cmd === 'traspaso' ||
+    cmd.startsWith('/transferencia ') ||
+    cmd.startsWith('transferencia ') ||
+    cmd.startsWith('/traspaso ') ||
+    cmd.startsWith('traspaso ')
+  ) {
+    clearSession(chatId);
+    try {
+      const quick = await tryQuickTransfer(chatId, text);
+      if (quick) {
+        await applyWizardResult(chatId, quick);
+      } else {
+        const result = await startTransferWizard(chatId);
+        await applyWizardResult(chatId, result);
+      }
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error transferencia: ${err.message}`);
+    }
+    return { handled: true, wizard: true };
+  }
+
+  if (
+    cmd === '/egreso' ||
+    cmd === 'egreso' ||
+    cmd.startsWith('/egreso ') ||
+    cmd.startsWith('egreso ')
+  ) {
+    clearSession(chatId);
+    try {
+      const quick = await tryQuickCash(chatId, text);
+      if (quick) {
+        await applyWizardResult(chatId, quick);
+      } else {
+        const result = await startCashWizard(chatId, 'egreso');
+        await applyWizardResult(chatId, result);
+      }
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error egreso: ${err.message}`);
+    }
+    return { handled: true, wizard: true };
+  }
+
   if (cmd === '/mant' || cmd === 'mant' || cmd === '/mantenimiento' || cmd === 'mantenimiento') {
     clearSession(chatId);
     try {
@@ -550,6 +700,12 @@ async function handleTelegramText(message) {
     } catch (err) {
       await telegramSendMessage(chatId, `❌ Error flota: ${err.message}`);
     }
+    return { handled: true, wizard: true };
+  }
+
+  if (hasActiveCashWizard(chatId)) {
+    const result = await handleCashText(chatId, text);
+    await applyWizardResult(chatId, result);
     return { handled: true, wizard: true };
   }
 
@@ -565,9 +721,27 @@ async function handleTelegramText(message) {
     return { handled: true, wizard: true };
   }
 
+  if (cashQuery) {
+    try {
+      if (cashQuery.type === 'caja') {
+        const result = await startCashBalance();
+        await applyWizardResult(chatId, result);
+      } else if (cashQuery.type === 'groups') {
+        await applyWizardResult(chatId, { replies: await formatBankGroups() });
+      } else if (cashQuery.type === 'units') {
+        await applyWizardResult(chatId, { replies: await formatUnitBalances({ kind: 'all' }) });
+      } else {
+        await applyWizardResult(chatId, { replies: await formatUnitBalances(cashQuery.match) });
+      }
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error caja: ${err.message}`);
+    }
+    return { handled: true };
+  }
+
   await telegramSendMessage(
     chatId,
-    'No entendí. Escribe */contrato*, */infocontratobloque*, */promptbloque*, */mant* o */ayuda*.'
+    'No entendí. Escribe */contrato*, */ingreso*, */egreso*, */transferencia*, */caja*, */grupos*, */unidad starex*, */mant* o */ayuda*.'
   );
   return { handled: true, reason: 'unknown' };
 }
@@ -585,6 +759,12 @@ async function handleTelegramCallback(callbackQuery) {
   }
 
   await telegramAnswerCallback(callbackQuery.id);
+
+  if (data.startsWith('cash_') || hasActiveCashWizard(chatId)) {
+    const result = await handleCashCallback(chatId, data);
+    await applyWizardResult(chatId, result);
+    return;
+  }
 
   if (data.startsWith('mant_') || hasActiveMaintenanceWizard(chatId)) {
     const result = await handleMaintenanceCallback(chatId, data);

@@ -5,10 +5,12 @@ const {
   getPaymentAccountById,
   createPaymentAccount,
   updatePaymentAccount,
-  deletePaymentAccount
+  deletePaymentAccount,
+  getBusinessUnits
 } = require('../controllers/paymentAccountsController');
 
 router.get('/', getAllPaymentAccounts);
+router.get('/units/list', getBusinessUnits);
 router.get('/:id', getPaymentAccountById);
 router.post('/', createPaymentAccount);
 router.put('/:id', updatePaymentAccount);

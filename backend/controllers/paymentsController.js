@@ -1,10 +1,10 @@
-const { randomUUID } = require('crypto');
 const pool = require('../config/db');
 const {
   PAYMENT_TYPE_INTERNAL,
-  EXPENSE_TYPE_INTERNAL,
-  deletePairExpenseForPayment
+  deletePairExpenseForPayment,
+  createAccountTransferRecord
 } = require('../utils/accountTransfers');
+const { resolveUnitForContractId, pickBusinessUnit } = require('../utils/resolveBusinessUnit');
 
 // Get all payments
 const getAllPayments = async (req, res) => {
@@ -76,7 +76,7 @@ const createPayment = async (req, res) => {
   try {
     const {
       contract_id, quote_id, contract_number, payment_type, amount, payment_method,
-      payment_account_id, payment_date, invoice_number, iva_amount, notes
+      payment_account_id, payment_date, invoice_number, iva_amount, notes, business_unit
     } = req.body;
 
     const cid = parseContractId(contract_id);
@@ -87,16 +87,21 @@ const createPayment = async (req, res) => {
           ? JSON.stringify({ quote_id: quote_id })
           : null;
 
+    const unit = pickBusinessUnit(
+      business_unit,
+      cid ? await resolveUnitForContractId(cid) : null
+    );
+
     const result = await pool.query(
       `INSERT INTO payments (
         contract_id, contract_number, payment_type, amount, payment_method,
-        payment_account_id, payment_date, invoice_number, iva_amount, notes
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        payment_account_id, payment_date, invoice_number, iva_amount, notes, business_unit
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       RETURNING *`,
       [
         cid, contract_number, payment_type, amount, payment_method,
         payment_account_id, payment_date, invoice_number, iva_amount,
-        notesValue
+        notesValue, unit
       ]
     );
     
@@ -113,7 +118,7 @@ const updatePayment = async (req, res) => {
     const { id } = req.params;
     const {
       contract_id, quote_id, contract_number, payment_type, amount, payment_method,
-      payment_account_id, payment_date, invoice_number, iva_amount, notes
+      payment_account_id, payment_date, invoice_number, iva_amount, notes, business_unit
     } = req.body;
     
     const cid = parseContractId(contract_id);
@@ -124,18 +129,23 @@ const updatePayment = async (req, res) => {
           ? JSON.stringify({ quote_id: quote_id })
           : null;
 
+    const unit = pickBusinessUnit(
+      business_unit,
+      cid ? await resolveUnitForContractId(cid) : null
+    );
+
     const result = await pool.query(
       `UPDATE payments SET
         contract_id = $1, contract_number = $2, payment_type = $3, amount = $4,
         payment_method = $5, payment_account_id = $6, payment_date = $7,
-        invoice_number = $8, iva_amount = $9, notes = $10,
+        invoice_number = $8, iva_amount = $9, notes = $10, business_unit = $11,
         updated_at = CURRENT_TIMESTAMP
-      WHERE id = $11
+      WHERE id = $12
       RETURNING *`,
       [
         cid, contract_number, payment_type, amount, payment_method,
         payment_account_id, payment_date, invoice_number, iva_amount,
-        notesValue, id
+        notesValue, unit, id
       ]
     );
     
@@ -150,87 +160,25 @@ const updatePayment = async (req, res) => {
   }
 };
 
-// Transferencia entre cuentas: egreso en origen + ingreso en destino (mismo monto, vinculados)
+// Transferencia entre cuentas: egreso en origen + ingreso en destino (mismo monto y unidad)
 const createAccountTransfer = async (req, res) => {
-  const { from_account_id, to_account_id, amount, transfer_date, note } = req.body;
-  const fromId = parseInt(from_account_id, 10);
-  const toId = parseInt(to_account_id, 10);
-  const amt = parseFloat(amount);
-
-  if (!Number.isFinite(fromId) || !Number.isFinite(toId) || fromId === toId) {
-    return res.status(400).json({ success: false, error: 'Seleccione dos cuentas distintas' });
-  }
-  if (!Number.isFinite(amt) || amt <= 0) {
-    return res.status(400).json({ success: false, error: 'Monto inválido' });
-  }
-
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-
-    const accRows = await client.query(
-      `SELECT id, business_unit, account_name, bank_name FROM payment_accounts WHERE id IN ($1, $2)`,
-      [fromId, toId]
-    );
-    if (accRows.rows.length !== 2) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ success: false, error: 'Una o ambas cuentas no existen' });
-    }
-
-    const fromAcc = accRows.rows.find((r) => r.id === fromId);
-    const toAcc = accRows.rows.find((r) => r.id === toId);
-    const pairId = randomUUID();
-    const dateStr = transfer_date || new Date().toISOString().slice(0, 10);
-
-    const baseMeta = note && String(note).trim()
-      ? { user_note: String(note).trim() }
-      : {};
-
-    const expenseNotes = JSON.stringify({
-      transfer_pair_id: pairId,
-      transfer_to_account_id: toId,
-      transfer_to_name: toAcc.account_name,
-      ...baseMeta
+    const saved = await createAccountTransferRecord({
+      fromAccountId: req.body.from_account_id,
+      toAccountId: req.body.to_account_id,
+      amount: req.body.amount,
+      transferDate: req.body.transfer_date,
+      note: req.body.note,
+      businessUnit: req.body.business_unit
     });
-    const paymentNotes = JSON.stringify({
-      transfer_pair_id: pairId,
-      transfer_from_account_id: fromId,
-      transfer_from_name: fromAcc.account_name,
-      ...baseMeta
-    });
-
-    const biz = fromAcc.business_unit || null;
-
-    await client.query(
-      `INSERT INTO expenses (
-        contract_id, expense_type, amount, payment_account_id,
-        business_unit, expense_date, notes, validation_status, driver_payment_method
-      ) VALUES (NULL, $1, $2, $3, $4, $5, $6, 'approved', NULL)`,
-      [EXPENSE_TYPE_INTERNAL, amt, fromId, biz, dateStr, expenseNotes]
-    );
-
-    await client.query(
-      `INSERT INTO payments (
-        contract_id, contract_number, payment_type, amount, payment_method,
-        payment_account_id, payment_date, invoice_number, iva_amount, notes
-      ) VALUES (NULL, NULL, $1, $2, $3, $4, $5, NULL, NULL, $6)`,
-      [PAYMENT_TYPE_INTERNAL, amt, 'Transferencia', toId, dateStr, paymentNotes]
-    );
-
-    await client.query('COMMIT');
     res.status(201).json({
       success: true,
       message: 'Transferencia registrada',
-      data: { transfer_pair_id: pairId }
+      data: { transfer_pair_id: saved.transfer_pair_id }
     });
   } catch (error) {
-    try {
-      await client.query('ROLLBACK');
-    } catch (_) {}
     console.error('Error creating account transfer:', error);
-    res.status(500).json({ success: false, error: error.message });
-  } finally {
-    client.release();
+    res.status(error.status || 500).json({ success: false, error: error.message });
   }
 };
 

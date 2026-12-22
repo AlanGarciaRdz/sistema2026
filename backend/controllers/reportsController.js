@@ -328,7 +328,7 @@ function contractBusinessUnitKey(row, vehicleIdToKeys) {
   return 'SIN UNIDAD';
 }
 
-/** Ingreso: cuenta bancaria; si no hay, unidad del contrato (vehículo asignado). */
+/** Ingreso: unidad del movimiento; si no hay, unidad del contrato (vehículo asignado). */
 function resolvePaymentUnitKey(row, vehicleIdToKeys) {
   const accountUnit = String(row.account_business_unit ?? '').trim();
   if (accountUnit) return canonicalUnitKey(accountUnit);
@@ -377,13 +377,15 @@ const getCompanyReport = async (req, res) => {
     ] = await Promise.all([
       pool.query(
         `SELECT COALESCE(SUM(amount), 0)::numeric AS total FROM payments
-         WHERE payment_date::date >= $1::date AND payment_date::date <= $2::date`,
+         WHERE payment_date::date >= $1::date AND payment_date::date <= $2::date
+           AND payment_type IS DISTINCT FROM 'Ajuste de saldo'`,
         [rangeStart, rangeEnd]
       ),
       pool.query(
         `SELECT COALESCE(SUM(amount), 0)::numeric AS total FROM expenses
          WHERE expense_date::date >= $1::date AND expense_date::date <= $2::date
-         AND expense_type IS DISTINCT FROM 'Transferencia entre cuentas'`,
+         AND expense_type IS DISTINCT FROM 'Transferencia entre cuentas'
+         AND expense_type IS DISTINCT FROM 'Ajuste de saldo'`,
         [rangeStart, rangeEnd]
       ),
       pool.query(
@@ -404,14 +406,15 @@ const getCompanyReport = async (req, res) => {
       ),
       pool.query(
         `SELECT p.amount, p.contract_id,
-                pa.business_unit AS account_business_unit,
+                COALESCE(NULLIF(p.business_unit, ''), pa.business_unit) AS account_business_unit,
                 c.vehicle_name,
                 c.notes,
                 (SELECT a.vehicle_id FROM assignments a WHERE a.contract_id = c.id LIMIT 1) AS vehicle_id
          FROM payments p
          LEFT JOIN payment_accounts pa ON p.payment_account_id = pa.id
          LEFT JOIN contracts c ON p.contract_id = c.id
-         WHERE p.payment_date::date >= $1::date AND p.payment_date::date <= $2::date`,
+         WHERE p.payment_date::date >= $1::date AND p.payment_date::date <= $2::date
+           AND p.payment_type IS DISTINCT FROM 'Ajuste de saldo'`,
         [rangeStart, rangeEnd]
       ),
       pool.query(
@@ -427,6 +430,7 @@ const getCompanyReport = async (req, res) => {
            LEFT JOIN payment_accounts pa ON e.payment_account_id = pa.id
            WHERE e.expense_date::date >= $1::date AND e.expense_date::date <= $2::date
              AND e.expense_type IS DISTINCT FROM 'Transferencia entre cuentas'
+             AND e.expense_type IS DISTINCT FROM 'Ajuste de saldo'
          ) sub
          GROUP BY normalize_unit`,
         [rangeStart, rangeEnd]
@@ -435,6 +439,7 @@ const getCompanyReport = async (req, res) => {
         `SELECT COALESCE(SUM(amount), 0)::numeric AS total FROM expenses
          WHERE expense_date::date >= $1::date AND expense_date::date <= $2::date
          AND expense_type IS DISTINCT FROM 'Transferencia entre cuentas'
+         AND expense_type IS DISTINCT FROM 'Ajuste de saldo'
          AND (
            LOWER(TRIM(expense_type)) IN ('impuestos', 'imss')
            OR LOWER(TRIM(expense_type)) LIKE '%impuesto%'
@@ -469,6 +474,7 @@ const getCompanyReport = async (req, res) => {
          FROM expenses
          WHERE expense_date::date >= $1::date AND expense_date::date <= $2::date
            AND expense_type IS DISTINCT FROM 'Transferencia entre cuentas'
+           AND expense_type IS DISTINCT FROM 'Ajuste de saldo'
          GROUP BY 1 ORDER BY total DESC`,
         [rangeStart, rangeEnd]
       ),
@@ -493,16 +499,19 @@ const getCompanyReport = async (req, res) => {
          LEFT JOIN (
            SELECT payment_account_id, SUM(amount) AS income FROM payments
            WHERE payment_date::date >= $1::date AND payment_date::date <= $2::date
+             AND payment_type IS DISTINCT FROM 'Ajuste de saldo'
            GROUP BY payment_account_id
          ) pay ON pay.payment_account_id = pa.id
          LEFT JOIN (
            SELECT payment_account_id, SUM(amount) AS expenses FROM expenses
            WHERE expense_date::date >= $1::date AND expense_date::date <= $2::date
              AND expense_type IS DISTINCT FROM 'Transferencia entre cuentas'
+             AND expense_type IS DISTINCT FROM 'Ajuste de saldo'
            GROUP BY payment_account_id
          ) exp ON exp.payment_account_id = pa.id
          WHERE COALESCE(pa.status, 'Active') ILIKE 'active'
-         ORDER BY pa.business_unit, pa.account_type, pa.account_name`,
+           AND COALESCE(pa.is_cash_account, TRUE) = TRUE
+         ORDER BY pa.account_name`,
         [rangeStart, rangeEnd]
       )
     ]);

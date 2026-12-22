@@ -1,6 +1,7 @@
 const pool = require('../config/db');
 const { addDays } = require('../utils/maintenanceStatus');
 const { ensureServiceTimeColumns } = require('../utils/ensureServiceTimeColumns');
+const { resolveUnitForVehicleId } = require('../utils/resolveBusinessUnit');
 
 async function syncAfterMaintenanceRecord(maintenance, body) {
   await ensureServiceTimeColumns();
@@ -164,12 +165,13 @@ const createMaintenance = async (req, res) => {
         workshop: workshop || null
       });
 
+      const unit = vehicle_id ? await resolveUnitForVehicleId(vehicle_id) : null;
       await pool.query(
         `INSERT INTO expenses (
           contract_id, expense_type, amount, payment_account_id,
           business_unit, expense_date, notes
         ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [null, 'Mantenimiento', costNum, accountId, null, maintenance_date, expenseNotes]
+        [null, 'Mantenimiento', costNum, accountId, unit, maintenance_date, expenseNotes]
       );
     }
 
@@ -243,13 +245,15 @@ const updateMaintenance = async (req, res) => {
         workshop: workshop || null
       });
 
+      const unit = vehicle_id ? await resolveUnitForVehicleId(vehicle_id) : null;
       if (expenseResult.rows.length > 0) {
         await pool.query(
           `UPDATE expenses SET
             amount = $1, payment_account_id = $2, expense_date = $3, notes = $4,
+            business_unit = COALESCE($5, business_unit),
             updated_at = CURRENT_TIMESTAMP
-          WHERE id = $5`,
-          [parseFloat(cost), payment_account_id, maintenance_date, expenseNotes, expenseResult.rows[0].id]
+          WHERE id = $6`,
+          [parseFloat(cost), payment_account_id, maintenance_date, expenseNotes, unit, expenseResult.rows[0].id]
         );
       } else {
         await pool.query(
@@ -257,7 +261,7 @@ const updateMaintenance = async (req, res) => {
             contract_id, expense_type, amount, payment_account_id,
             business_unit, expense_date, notes
           ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-          [null, 'Mantenimiento', parseFloat(cost), payment_account_id, null, maintenance_date, expenseNotes]
+          [null, 'Mantenimiento', parseFloat(cost), payment_account_id, unit, maintenance_date, expenseNotes]
         );
       }
     } else if (expenseResult.rows.length > 0) {
@@ -328,6 +332,7 @@ const syncMaintenanceExpenses = async (req, res) => {
       if (existingMaintenanceIds.has(m.id)) continue;
 
       const vehicleLabel = m.vehicle_code || m.license_plate || `${m.brand || ''} ${m.model || ''}`.trim() || 'Sin unidad';
+      const unit = m.vehicle_id ? await resolveUnitForVehicleId(m.vehicle_id) : null;
 
       const expenseNotes = JSON.stringify({
         maintenance_id: m.id,
@@ -341,7 +346,7 @@ const syncMaintenanceExpenses = async (req, res) => {
           contract_id, expense_type, amount, payment_account_id,
           business_unit, expense_date, notes
         ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [null, 'Mantenimiento', parseFloat(m.cost), m.payment_account_id, null, m.maintenance_date, expenseNotes]
+        [null, 'Mantenimiento', parseFloat(m.cost), m.payment_account_id, unit, m.maintenance_date, expenseNotes]
       );
       created++;
       existingMaintenanceIds.add(m.id);

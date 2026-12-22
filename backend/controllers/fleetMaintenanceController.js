@@ -10,6 +10,7 @@ const {
   sortServiceItemsByPriority
 } = require('../utils/maintenanceStatus');
 const { ensureServiceTimeColumns } = require('../utils/ensureServiceTimeColumns');
+const { resolveUnitForVehicleId } = require('../utils/resolveBusinessUnit');
 
 async function queryRowsSafe(queryText, params, label) {
   try {
@@ -152,12 +153,13 @@ async function insertMaintenanceExpense({
     maintenance_type: maintenanceType || '',
     workshop: workshop || null
   });
+  const unit = vehicleId ? await resolveUnitForVehicleId(vehicleId) : null;
   await pool.query(
     `INSERT INTO expenses (
       contract_id, expense_type, amount, payment_account_id,
       business_unit, expense_date, notes
     ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [null, 'Mantenimiento', cost, paymentAccountId, null, expenseDate, expenseNotes]
+    [null, 'Mantenimiento', cost, paymentAccountId, unit, expenseDate, expenseNotes]
   );
 }
 

@@ -68,7 +68,11 @@ const distributeCentsEvenly = (totalCents, n) => {
   return Array.from({ length: n }, (_, i) => q + (i < r ? 1 : 0));
 };
 
-const splitLineEmpty = () => ({ payment_account_id: '', amount: '' });
+const splitLineEmpty = (accountId = '') => ({
+  payment_account_id: accountId ? String(accountId) : '',
+  business_unit: '',
+  amount: ''
+});
 
 const parseAmountToCentsString = (raw) =>
   Math.round((parseFloat(String(raw ?? '').replace(',', '.')) || 0) * 100);
@@ -199,7 +203,11 @@ const Expenses = () => {
     !splitExpenseMode ||
     editingExpense ||
     (splitLines.filter(
-      (l) => String(l.payment_account_id || '').trim() && l.amount !== '' && l.amount != null
+      (l) =>
+        String(l.payment_account_id || '').trim() &&
+        String(l.business_unit || '').trim() &&
+        l.amount !== '' &&
+        l.amount != null
     ).length >= 2 &&
       Math.abs(splitDistributedCents - totalAmountCents) <= 1 &&
       totalAmountCents > 0);
@@ -218,7 +226,7 @@ const Expenses = () => {
   };
 
   const addSplitLine = () =>
-    setSplitLines((prev) => [...prev, splitLineEmpty()]);
+    setSplitLines((prev) => [...prev, splitLineEmpty(formData.payment_account_id)]);
 
   const removeSplitLine = (idx) => {
     setSplitLines((prev) =>
@@ -235,11 +243,16 @@ const Expenses = () => {
   const onToggleSplitExpense = (checked) => {
     setSplitExpenseMode(checked);
     if (checked) {
-      setFormData((prev) => ({ ...prev, payment_account_id: '' }));
-      setSplitLines((prev) =>
-        prev.length < 2 ? [splitLineEmpty(), splitLineEmpty()] : prev
-      );
+      const accountId = formData.payment_account_id;
+      setSplitLines([splitLineEmpty(accountId), splitLineEmpty(accountId)]);
     }
+  };
+
+  const applySplitAccountToAll = (accountId) => {
+    setFormData((prev) => ({ ...prev, payment_account_id: accountId }));
+    setSplitLines((prev) =>
+      prev.map((ln) => ({ ...ln, payment_account_id: accountId }))
+    );
   };
 
   const handleSubmit = async (e) => {
@@ -253,12 +266,13 @@ const Expenses = () => {
         const linesFilled = splitLines.filter(
           (l) =>
             String(l.payment_account_id || '').trim() &&
+            String(l.business_unit || '').trim() &&
             l.amount !== '' &&
             l.amount != null
         );
         if (linesFilled.length < 2) {
           setToast({
-            message: 'En reparto, indique al menos dos cuentas con importe cada una.',
+            message: 'En reparto, indique al menos dos líneas con cuenta, unidad e importe.',
             type: 'error'
           });
           return;
@@ -270,7 +284,7 @@ const Expenses = () => {
         if (Math.abs(sumCents - totalAmountCents) > 1) {
           setToast({
             message:
-              'Los importes por cuenta deben sumar exactamente el monto total (máximo 1 centavo de tolerancia por redondeo).',
+              'Los importes del reparto deben sumar exactamente el monto total (máximo 1 centavo de tolerancia por redondeo).',
             type: 'error'
           });
           return;
@@ -290,6 +304,7 @@ const Expenses = () => {
           notes: formData.notes || null,
           splits: linesFilled.map((l) => ({
             payment_account_id: parseInt(String(l.payment_account_id), 10),
+            business_unit: l.business_unit,
             amount: parseAmountToCentsString(l.amount) / 100
           }))
         });
@@ -1041,9 +1056,9 @@ const Expenses = () => {
                 onChange={(e) => onToggleSplitExpense(e.target.checked)}
               />
               <span className="text-sm text-gray-700">
-                <span className="font-medium text-gray-900">Dividir entre varias cuentas</span>
+                <span className="font-medium text-gray-900">Dividir entre varias unidades</span>
                 <span className="block text-gray-600 mt-0.5">
-                  Un solo gasto lógico (ej. Teléfono): se registran varias filas sumando exactamente este monto.
+                  Un solo gasto (teléfono, nómina, llantas): misma cuenta o varias, y una unidad e importe por línea. La suma debe ser el monto total.
                 </span>
               </span>
             </label>
@@ -1069,9 +1084,16 @@ const Expenses = () => {
           </div>
 
           {splitExpenseMode && !editingExpense ? (
+            <>
+            <FormSelect
+              label="Cuenta (se usa en todas las líneas)"
+              value={formData.payment_account_id}
+              onChange={(e) => applySplitAccountToAll(e.target.value)}
+              options={paymentAccountModalOptions}
+            />
             <div className="rounded-xl border border-gray-200 bg-white p-3 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-medium text-gray-900">Distribución por cuenta</p>
+                <p className="text-sm font-medium text-gray-900">Distribución por unidad</p>
                 <div className="flex flex-wrap gap-2">
                   <Button
                     variant="secondary"
@@ -1089,7 +1111,7 @@ const Expenses = () => {
                     className="!min-h-0"
                     onClick={addSplitLine}
                   >
-                    Agregar cuenta
+                    Agregar unidad
                   </Button>
                 </div>
               </div>
@@ -1098,15 +1120,23 @@ const Expenses = () => {
                   key={idx}
                   className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end border-b border-gray-100 pb-3 last:border-0 last:pb-0"
                 >
-                  <div className="sm:col-span-7">
+                  <div className="sm:col-span-4">
                     <FormSelect
-                      label={idx === 0 ? 'Cuenta (descuenta de)' : ''}
+                      label={idx === 0 ? 'Cuenta' : ''}
                       value={ln.payment_account_id}
                       onChange={(e) => updateSplitLine(idx, 'payment_account_id', e.target.value)}
                       options={paymentAccountModalOptions}
                     />
                   </div>
                   <div className="sm:col-span-4">
+                    <FormSelect
+                      label={idx === 0 ? 'Unidad' : ''}
+                      value={ln.business_unit}
+                      onChange={(e) => updateSplitLine(idx, 'business_unit', e.target.value)}
+                      options={[{ value: '', label: '— Unidad —' }, ...BUSINESS_UNIT_OPTIONS]}
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
                     <FormInput
                       label={idx === 0 ? 'Importe' : ''}
                       type="number"
@@ -1152,21 +1182,23 @@ const Expenses = () => {
                   )}
               </p>
             </div>
+            </>
           ) : (
+            <>
             <FormSelect
               label="Cuenta (de la cual se descuenta)"
               value={formData.payment_account_id}
               onChange={(e) => setFormData({ ...formData, payment_account_id: e.target.value })}
               options={paymentAccountModalOptions}
             />
-          )}
-
           <FormSelect
             label="Unidad de negocio (de quién es el gasto)"
             value={formData.business_unit}
             onChange={(e) => setFormData({ ...formData, business_unit: e.target.value })}
             options={[{ value: '', label: '— Seleccione unidad —' }, ...BUSINESS_UNIT_OPTIONS]}
           />
+            </>
+          )}
 
           <FormInput
             label="Fecha"

@@ -34,6 +34,24 @@ const getCalendarMonthRange = (d = new Date()) => {
   return { start, end };
 };
 
+const splitLineEmpty = (accountId = '', contractId = '') => ({
+  payment_account_id: accountId ? String(accountId) : '',
+  business_unit: '',
+  amount: '',
+  contract_id: contractId ? String(contractId) : ''
+});
+
+const parseAmountToCents = (raw) =>
+  Math.round((parseFloat(String(raw ?? '').replace(',', '.')) || 0) * 100);
+
+const distributeCentsEvenly = (totalCents, n) => {
+  if (n < 1) return [];
+  const t = Math.max(0, Math.round(Number(totalCents)));
+  const q = Math.floor(t / n);
+  const r = t % n;
+  return Array.from({ length: n }, (_, i) => q + (i < r ? 1 : 0));
+};
+
 const formatPaymentAccountOpt = (a) => ({
   value: a.id,
   label: `${a.account_name} (${a.bank_name || '—'})`
@@ -109,6 +127,9 @@ const Payments = () => {
     paymentDate: new Date().toISOString().split('T')[0],
     invoiceNumber: ''
   });
+  const [splitIncomeMode, setSplitIncomeMode] = useState(false);
+  const [splitLines, setSplitLines] = useState(() => [splitLineEmpty(), splitLineEmpty()]);
+  const [splitContractSearch, setSplitContractSearch] = useState('');
 
   useEffect(() => {
     fetchPayments();
@@ -224,10 +245,110 @@ const Payments = () => {
     }
   };
 
+  const totalAmountCents = parseAmountToCents(formData.amount);
+  const splitDistributedCents = splitLines.reduce((s, ln) => s + parseAmountToCents(ln.amount), 0);
+  const splitLinesReady = splitLines.filter(
+    (l) =>
+      String(l.payment_account_id || '').trim() &&
+      String(l.business_unit || '').trim() &&
+      l.amount !== '' &&
+      l.amount != null
+  );
+  const splitSumOk =
+    !splitIncomeMode ||
+    editingPayment ||
+    (splitLinesReady.length >= 2 &&
+      Math.abs(splitDistributedCents - totalAmountCents) <= 1 &&
+      totalAmountCents > 0);
+
+  const resetSplit = () => {
+    setSplitIncomeMode(false);
+    setSplitLines([splitLineEmpty(), splitLineEmpty()]);
+    setSplitContractSearch('');
+  };
+
+  const applyEqualSplit = () => {
+    if (!splitIncomeMode || splitLines.length < 1) return;
+    const c = totalAmountCents;
+    if (c <= 0) {
+      setToast({ message: 'Indique primero el monto total del ingreso', type: 'error' });
+      return;
+    }
+    const parts = distributeCentsEvenly(c, splitLines.length);
+    setSplitLines((prev) =>
+      prev.map((ln, i) => ({ ...ln, amount: (parts[i] / 100).toFixed(2) }))
+    );
+  };
+
+  const addSplitLine = () =>
+    setSplitLines((prev) => [
+      ...prev,
+      splitLineEmpty(
+        formData.accountId,
+        formData.sourceType === 'contract' ? formData.sourceId : ''
+      )
+    ]);
+
+  const removeSplitLine = (idx) => {
+    setSplitLines((prev) =>
+      prev.length <= 2 ? prev : prev.filter((_, i) => i !== idx)
+    );
+  };
+
+  const updateSplitLine = (idx, field, value) => {
+    setSplitLines((prev) =>
+      prev.map((ln, i) => (i === idx ? { ...ln, [field]: value } : ln))
+    );
+  };
+
+  const updateSplitContract = (idx, contractId) => {
+    const contract = contracts.find((c) => String(c.id) === String(contractId));
+    const unit = unitFromContract(contract);
+    setSplitLines((prev) =>
+      prev.map((ln, i) =>
+        i === idx
+          ? {
+              ...ln,
+              contract_id: contractId,
+              business_unit: unit || ln.business_unit
+            }
+          : ln
+      )
+    );
+  };
+
+  const onToggleSplitIncome = (checked) => {
+    setSplitIncomeMode(checked);
+    if (checked) {
+      const accountId = formData.accountId;
+      const contractId = formData.sourceType === 'contract' ? formData.sourceId : '';
+      const first = splitLineEmpty(accountId, contractId);
+      const second = splitLineEmpty(accountId, contractId);
+      if (contractId) {
+        const unit = unitFromContract(
+          contracts.find((c) => String(c.id) === String(contractId))
+        );
+        if (unit) {
+          first.business_unit = unit;
+          second.business_unit = unit;
+        }
+      }
+      setSplitLines([first, second]);
+    }
+  };
+
+  const applySplitAccountToAll = (accountId) => {
+    setFormData((prev) => ({ ...prev, accountId }));
+    setSplitLines((prev) =>
+      prev.map((ln) => ({ ...ln, payment_account_id: accountId }))
+    );
+  };
+
   const handleOpenModal = () => {
     setEditingPayment(null);
     setSourceSearch('');
     setIncomeModalAccountSearch('');
+    resetSplit();
     setFormData({
       sourceType: 'quote',
       sourceId: '',
@@ -261,6 +382,7 @@ const Payments = () => {
 
     setEditingPayment(payment);
     setIncomeModalAccountSearch('');
+    resetSplit();
     setFormData({
       sourceType: sourceType,
       sourceId: String(sourceId),
@@ -278,7 +400,7 @@ const Payments = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    if (formData.sourceType !== 'none' && !formData.sourceId) {
+    if (!splitIncomeMode && formData.sourceType !== 'none' && !formData.sourceId) {
       setToast({
         message: 'Seleccione una cotización o un contrato',
         type: 'error'
@@ -288,7 +410,7 @@ const Payments = () => {
 
     try {
       const additionalNotes =
-        formData.sourceType === 'quote'
+        formData.sourceType === 'quote' && formData.sourceId
           ? JSON.stringify({ quote_id: formData.sourceId })
           : null;
 
@@ -308,11 +430,44 @@ const Payments = () => {
       };
 
       let savedPayment;
+      let created = null;
       if (editingPayment) {
         // Update existing payment
         const response = await updatePayment(editingPayment.id, paymentData);
         savedPayment = response.data.data;
         setToast({ message: 'Pago actualizado exitosamente', type: 'success' });
+      } else if (splitIncomeMode) {
+        if (splitLinesReady.length < 2) {
+          setToast({
+            message: 'En reparto, indique al menos dos líneas con cuenta, unidad e importe.',
+            type: 'error'
+          });
+          return;
+        }
+        if (Math.abs(splitDistributedCents - totalAmountCents) > 1 || totalAmountCents <= 0) {
+          setToast({
+            message: 'Los importes del reparto deben sumar exactamente el monto total.',
+            type: 'error'
+          });
+          return;
+        }
+        const response = await createPayment({
+          ...paymentData,
+          splits: splitLinesReady.map((l) => ({
+            payment_account_id: parseInt(String(l.payment_account_id), 10),
+            business_unit: l.business_unit,
+            amount: parseAmountToCents(l.amount) / 100,
+            contract_id: l.contract_id ? parseInt(String(l.contract_id), 10) : null
+          }))
+        });
+        created = response.data.data;
+        savedPayment = Array.isArray(created) ? created[0] : created;
+        setToast({
+          message: Array.isArray(created)
+            ? `${created.length} ingresos registrados con el reparto.`
+            : 'Pago registrado exitosamente',
+          type: 'success'
+        });
       } else {
         // Create new payment
         const response = await createPayment(paymentData);
@@ -323,21 +478,28 @@ const Payments = () => {
       setIsModalOpen(false);
       setEditingPayment(null);
       setIncomeModalAccountSearch('');
+      resetSplit();
       fetchPayments();
       
       // Generate receipt automatically
-      await generateReceipt(savedPayment);
+      await generateReceipt(savedPayment, Array.isArray(created) ? created : null);
     } catch (error) {
       console.error('Error saving payment:', error);
-      setToast({ message: 'Error al guardar pago', type: 'error' });
+      setToast({
+        message: error.response?.data?.error || 'Error al guardar pago',
+        type: 'error'
+      });
     }
   };
 
-  const generateReceipt = async (payment) => {
+  const generateReceipt = async (payment, splitRows = null) => {
     try {
       let serviceData = null;
       let sourceId = null;
       let sourceTypeForReceipt = 'none';
+      const splitContractIds = Array.isArray(splitRows)
+        ? [...new Set(splitRows.map((r) => r.contract_id).filter(Boolean))]
+        : [];
 
       try {
         const notesData = JSON.parse(payment.notes || '{}');
@@ -378,6 +540,20 @@ const Payments = () => {
             totalAmount: contract.total_amount || 0
           };
         }
+      }
+
+      if (!serviceData && splitContractIds.length > 1) {
+        const labels = splitContractIds
+          .map((id) => contracts.find((c) => c.id === parseInt(id, 10))?.contract_number)
+          .filter(Boolean);
+        serviceData = {
+          type: 'Varios contratos',
+          number: labels.join(', ') || '—',
+          client: '—',
+          startDate: '',
+          endDate: '',
+          totalAmount: parseFloat(formData.amount) || payment.amount
+        };
       }
 
       if (!serviceData) {
@@ -571,9 +747,32 @@ const Payments = () => {
 
   const incomeAccountDropdownOptions = useMemo(
     () =>
-      filteredPaymentAccountOpts(accounts, incomeModalAccountSearch, [formData.accountId]),
-    [accounts, incomeModalAccountSearch, formData.accountId]
+      filteredPaymentAccountOpts(accounts, incomeModalAccountSearch, [
+        formData.accountId,
+        ...splitLines.map((ln) => ln.payment_account_id)
+      ]),
+    [accounts, incomeModalAccountSearch, formData.accountId, splitLines]
   );
+
+  const splitContractOptions = useMemo(() => {
+    const q = splitContractSearch.trim().toLowerCase();
+    const selected = new Set(
+      splitLines.map((ln) => String(ln.contract_id || '')).filter(Boolean)
+    );
+    const opts = contracts.map((contract) => ({
+      value: String(contract.id),
+      label: `${contract.contract_number || ''} - ${contract.client_name || 'Sin cliente'}`
+    }));
+    const filtered = !q
+      ? opts
+      : opts.filter(
+          (opt) =>
+            selected.has(String(opt.value)) ||
+            opt.label.toLowerCase().includes(q) ||
+            String(opt.value).includes(q)
+        );
+    return [{ value: '', label: 'Sin contrato' }, ...filtered];
+  }, [contracts, splitContractSearch, splitLines]);
 
   const transferAccountDropdownOptions = useMemo(
     () =>
@@ -788,9 +987,10 @@ const Payments = () => {
           setIsModalOpen(false);
           setEditingPayment(null);
           setIncomeModalAccountSearch('');
+          resetSplit();
         }}
         title={editingPayment ? "Editar Pago" : "Registrar Nuevo Pago"}
-        size="lg"
+        size={splitIncomeMode && !editingPayment ? 'xl' : 'lg'}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Source Type Selection */}
@@ -875,7 +1075,7 @@ const Payments = () => {
                     setFormData(next);
                   }}
                   options={getSourceOptions()}
-                  required
+                  required={!splitIncomeMode}
                 />
                 {sourceSearch && getSourceOptions().length === 0 && (
                   <p className="mt-1 text-sm text-amber-600">
@@ -923,57 +1123,199 @@ const Payments = () => {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            {/* Payment Method */}
-            <FormSelect
-              label="Método de Pago"
-              value={formData.paymentMethod}
-              onChange={(e) => setFormData({ ...formData, paymentMethod: e.target.value })}
-              options={[
-                { value: 'Efectivo', label: 'Efectivo' },
-                { value: 'Transferencia', label: 'Transferencia' },
-                { value: 'Tarjeta', label: 'Tarjeta' },
-                { value: 'Cheque', label: 'Cheque' },
-                { value: 'Depósito', label: 'Depósito' }
-              ]}
-              required
-            />
+          <FormSelect
+            label="Método de Pago"
+            value={formData.paymentMethod}
+            onChange={(e) => setFormData({ ...formData, paymentMethod: e.target.value })}
+            options={[
+              { value: 'Efectivo', label: 'Efectivo' },
+              { value: 'Transferencia', label: 'Transferencia' },
+              { value: 'Tarjeta', label: 'Tarjeta' },
+              { value: 'Cheque', label: 'Cheque' },
+              { value: 'Depósito', label: 'Depósito' }
+            ]}
+            required
+          />
 
-            <div>
-              <label
-                htmlFor="income-modal-account-search"
-                className="block text-sm font-medium text-gray-700 mb-1"
-              >
-                Buscar cuenta (filtra el listado)
-              </label>
+          {!editingPayment && (
+            <label className="flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
               <input
-                id="income-modal-account-search"
-                type="search"
-                placeholder="Nombre, código, banco…"
-                value={incomeModalAccountSearch}
-                onChange={(e) => setIncomeModalAccountSearch(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent mb-2"
+                type="checkbox"
+                className="mt-1"
+                checked={splitIncomeMode}
+                onChange={(e) => onToggleSplitIncome(e.target.checked)}
               />
-              {incomeModalAccountSearch.trim() && incomeAccountDropdownOptions.length === 0 && (
-                <p className="mt-1 text-sm text-amber-600 mb-2">
-                  No se encontraron cuentas con ese criterio.
+              <span>
+                <span className="font-medium text-gray-900">Dividir entre varias unidades</span>
+                <span className="block text-gray-600 mt-0.5">
+                  Un solo cobro: misma cuenta o varias, y por línea contrato, unidad e importe. El ingreso puede quedar en varios contratos. La suma debe ser el monto total.
+                </span>
+              </span>
+            </label>
+          )}
+
+          <div>
+            <label
+              htmlFor="income-modal-account-search"
+              className="block text-sm font-medium text-gray-700 mb-1"
+            >
+              Buscar cuenta (filtra el listado)
+            </label>
+            <input
+              id="income-modal-account-search"
+              type="search"
+              placeholder="Nombre, código, banco…"
+              value={incomeModalAccountSearch}
+              onChange={(e) => setIncomeModalAccountSearch(e.target.value)}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent mb-2"
+            />
+            {incomeModalAccountSearch.trim() && incomeAccountDropdownOptions.length === 0 && (
+              <p className="mt-1 text-sm text-amber-600 mb-2">
+                No se encontraron cuentas con ese criterio.
+              </p>
+            )}
+          </div>
+
+          {splitIncomeMode && !editingPayment ? (
+            <>
+              <FormSelect
+                label="Cuenta (se usa en todas las líneas)"
+                value={formData.accountId}
+                onChange={(e) => applySplitAccountToAll(e.target.value)}
+                options={incomeAccountDropdownOptions}
+              />
+              <div>
+                <label
+                  htmlFor="income-split-contract-search"
+                  className="block text-sm font-medium text-gray-700 mb-1"
+                >
+                  Buscar contrato (filtra el listado de cada línea)
+                </label>
+                <input
+                  id="income-split-contract-search"
+                  type="search"
+                  placeholder="Número de contrato o cliente…"
+                  value={splitContractSearch}
+                  onChange={(e) => setSplitContractSearch(e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                />
+              </div>
+              <div className="rounded-xl border border-gray-200 bg-white p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-gray-900">Distribución por unidad</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      className="!min-h-0"
+                      onClick={applyEqualSplit}
+                    >
+                      Repartir monto igual
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      className="!min-h-0"
+                      onClick={addSplitLine}
+                    >
+                      Agregar unidad
+                    </Button>
+                  </div>
+                </div>
+                {splitLines.map((ln, idx) => (
+                  <div
+                    key={idx}
+                    className="space-y-2 border-b border-gray-100 pb-3 last:border-0 last:pb-0"
+                  >
+                    <FormSelect
+                      label={idx === 0 ? 'Contrato' : ''}
+                      value={ln.contract_id}
+                      onChange={(e) => updateSplitContract(idx, e.target.value)}
+                      options={splitContractOptions}
+                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                      <div className="sm:col-span-4">
+                        <FormSelect
+                          label={idx === 0 ? 'Cuenta' : ''}
+                          value={ln.payment_account_id}
+                          onChange={(e) => updateSplitLine(idx, 'payment_account_id', e.target.value)}
+                          options={incomeAccountDropdownOptions}
+                        />
+                      </div>
+                      <div className="sm:col-span-4">
+                        <FormSelect
+                          label={idx === 0 ? 'Unidad' : ''}
+                          value={ln.business_unit}
+                          onChange={(e) => updateSplitLine(idx, 'business_unit', e.target.value)}
+                          options={[{ value: '', label: '— Unidad —' }, ...BUSINESS_UNIT_OPTIONS]}
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <FormInput
+                          label={idx === 0 ? 'Importe' : ''}
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={ln.amount}
+                          onChange={(e) => updateSplitLine(idx, 'amount', e.target.value)}
+                          className="!mb-0"
+                        />
+                      </div>
+                      <div className="sm:col-span-1 flex pb-6 sm:pb-0 justify-end sm:justify-center">
+                        {splitLines.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => removeSplitLine(idx)}
+                            className="text-sm text-red-600 hover:text-red-800 font-medium whitespace-nowrap"
+                            title="Quitar línea"
+                          >
+                            Quitar
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                <p
+                  className={`text-sm tabular-nums ${
+                    totalAmountCents <= 0
+                      ? 'text-gray-500'
+                      : Math.abs(splitDistributedCents - totalAmountCents) <= 1
+                        ? 'text-emerald-700'
+                        : 'text-red-600'
+                  }`}
+                >
+                  Suma distribuida: {formatCurrency(splitDistributedCents / 100)} · Monto total:{' '}
+                  {formatCurrency(totalAmountCents / 100)}
+                  {totalAmountCents > 0 &&
+                    Math.abs(splitDistributedCents - totalAmountCents) > 1 && (
+                      <span>
+                        {' '}
+                        · Diferencia:{' '}
+                        {formatCurrency((splitDistributedCents - totalAmountCents) / 100)}
+                      </span>
+                    )}
                 </p>
-              )}
+              </div>
+            </>
+          ) : (
+            <>
               <FormSelect
                 label="Cuenta"
                 value={formData.accountId}
                 onChange={(e) => setFormData({ ...formData, accountId: e.target.value })}
                 options={incomeAccountDropdownOptions}
               />
-            </div>
-          </div>
-
-          <FormSelect
-            label="Unidad de negocio (de quién es el dinero)"
-            value={formData.businessUnit}
-            onChange={(e) => setFormData({ ...formData, businessUnit: e.target.value })}
-            options={[{ value: '', label: '— Seleccione unidad —' }, ...BUSINESS_UNIT_OPTIONS]}
-          />
+              <FormSelect
+                label="Unidad de negocio (de quién es el dinero)"
+                value={formData.businessUnit}
+                onChange={(e) => setFormData({ ...formData, businessUnit: e.target.value })}
+                options={[{ value: '', label: '— Seleccione unidad —' }, ...BUSINESS_UNIT_OPTIONS]}
+              />
+            </>
+          )}
 
           <div className="grid grid-cols-2 gap-4">
             {/* Payment Date */}
@@ -1014,11 +1356,12 @@ const Payments = () => {
               onClick={() => {
                 setIsModalOpen(false);
                 setIncomeModalAccountSearch('');
+                resetSplit();
               }}
             >
               Cancelar
             </Button>
-            <Button type="submit" variant="success">
+            <Button type="submit" variant="success" disabled={!splitSumOk}>
               {editingPayment ? '💾 Actualizar y Generar Recibo' : '💾 Guardar y Generar Recibo'}
             </Button>
           </div>

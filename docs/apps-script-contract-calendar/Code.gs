@@ -205,21 +205,34 @@ function procesarEventoLegacy(datos, calendario) {
     });
   }
 
-  var unidadTxt = (datos.unidad != null && String(datos.unidad).trim() !== '')
-    ? String(datos.unidad).trim()
-    : '-';
+  // Descripción: una sola fuente de verdad (evita bloque vacío + texto completo duplicado).
+  var descripcion = '';
+  var descRaw = datos.descripcion != null ? String(datos.descripcion).trim() : '';
+  var descIsFull =
+    descRaw.indexOf('CONTRATO:') === 0 || descRaw.indexOf('CONTRATO: ') === 0;
 
-  var descripcion = [
-    'CONTRATO: ' + (datos.contrato || ''),
-    'CLIENTE: ' + (datos.cliente || ''),
-    'UNIDAD: ' + unidadTxt,
-    'PASAJEROS: ' + (datos.pasajeros != null ? datos.pasajeros : ''),
-    'ORIGEN: ' + (datos.origen || ''),
-    'DESTINO: ' + (datos.destino || '')
-  ].join('\n');
+  if ((datos.useFullDescription && descRaw) || descIsFull) {
+    descripcion = descRaw;
+  } else {
+    var unidadTxt = (datos.unidad != null && String(datos.unidad).trim() !== '')
+      ? String(datos.unidad).trim()
+      : '-';
 
-  if (datos.itinerario) descripcion += '\n\nITINERARIO:\n' + datos.itinerario;
-  if (datos.descripcion) descripcion += '\n\n' + datos.descripcion;
+    descripcion = [
+      'CONTRATO: ' + (datos.contrato || ''),
+      'CLIENTE: ' + (datos.cliente || ''),
+      'ORIGEN: ' + (datos.origen || ''),
+      'DESTINO: ' + (datos.destino || ''),
+      'UNIDAD ASIGNADA: ' + unidadTxt,
+      'PRECIO TOTAL: ' + (datos.precioTotal || ''),
+      'APARTADO: ' + (datos.apartado || ''),
+      'PENDIENTE: ' + (datos.pendiente || '')
+    ].join('\n');
+
+    if (datos.itinerario) descripcion += '\n\nITINERARIO:\n' + datos.itinerario;
+    if (descRaw && !descIsFull) descripcion += '\n\n' + descRaw;
+    descripcion = descripcion.trim();
+  }
 
   var ev = {
     titulo: datos.titulo || ('Contrato ' + (datos.contrato || '')),
@@ -227,8 +240,8 @@ function procesarEventoLegacy(datos, calendario) {
     fechaFin: datos.fechaFin,
     fechaInicioMs: datos.fechaInicioMs,
     fechaFinMs: datos.fechaFinMs,
-    descripcion: descripcion.trim(),
-    ubicacion: datos.origen || '',
+    descripcion: descripcion,
+    ubicacion: datos.ubicacion || datos.origen || '',
     eventoId: datos.eventoId || '',
     etiqueta: 'Servicio'
   };

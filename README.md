@@ -304,3 +304,9 @@ Ver documentación completa en: [GOOGLE_CALENDAR_SETUP.md](./GOOGLE_CALENDAR_SET
 - El sistema solicita el nombre de la unidad (vehículo)
 - Se crea un evento automático en Google Calendar
 - Formato de contrato: YYMMDDHHMM (ejemplo: 2602061647)
+
+
+
+
+
+9271289531:AAEVaTNxJlW2nSms8zHBEIGq8TSiZQyu9Oc

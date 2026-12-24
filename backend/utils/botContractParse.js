@@ -493,7 +493,8 @@ function helpText() {
     '• `/unidad` totales por unidad',
     '• `/unidad starex` total y en qué cuentas está',
     '• `/transferencia` mueve dinero entre cuentas con una unidad',
-    '• Rápido: `/ingreso 1500 bbva transit`',
+    '• Rápido: `/ingreso 1500 bbva transit` y luego el folio o Sin contrato',
+    '• Rápido: `/egreso 800 efectivo starex` y luego el folio o Sin contrato',
     '• Rápido: `/transferencia 1500 de hey a bbva starex`',
     '',
     'Comandos: /contrato  /ingreso  /egreso  /transferencia  /caja  /grupos  /unidad  /mant  /cancelar  /ayuda'

@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const pool = require('../config/db');
 const {
   PAYMENT_TYPE_INTERNAL,
@@ -5,6 +6,32 @@ const {
   createAccountTransferRecord
 } = require('../utils/accountTransfers');
 const { resolveUnitForContractId, pickBusinessUnit } = require('../utils/resolveBusinessUnit');
+
+const buildPaymentNotesForSplit = (userNotesRaw, groupId, partIndexOneBased, partTotal) => {
+  const trimmed = userNotesRaw != null ? String(userNotesRaw).trim() : '';
+  let base = {};
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed;
+      else base = { user_notes: trimmed };
+    } catch {
+      base = { user_notes: trimmed };
+    }
+  }
+  return JSON.stringify({
+    ...base,
+    payment_split_group: groupId,
+    payment_split_part: partIndexOneBased,
+    payment_split_parts: partTotal
+  });
+};
+
+const splitSumMatchesAmount = (splits, amountNum) => {
+  const sumCents = splits.reduce((s, x) => s + Math.round(Number(x.amount) * 100), 0);
+  const totalCents = Math.round(Number(amountNum) * 100);
+  return Math.abs(sumCents - totalCents) <= 1;
+};
 
 // Get all payments
 const getAllPayments = async (req, res) => {
@@ -76,7 +103,8 @@ const createPayment = async (req, res) => {
   try {
     const {
       contract_id, quote_id, contract_number, payment_type, amount, payment_method,
-      payment_account_id, payment_date, invoice_number, iva_amount, notes, business_unit
+      payment_account_id, payment_date, invoice_number, iva_amount, notes, business_unit,
+      splits
     } = req.body;
 
     const cid = parseContractId(contract_id);
@@ -86,6 +114,107 @@ const createPayment = async (req, res) => {
         : quote_id != null && quote_id !== ''
           ? JSON.stringify({ quote_id: quote_id })
           : null;
+
+    const splitsArr = Array.isArray(splits) ? splits : null;
+    if (splitsArr && splitsArr.length >= 2) {
+      const amountNum = Number(amount);
+      if (!Number.isFinite(amountNum) || amountNum <= 0) {
+        return res.status(400).json({ success: false, error: 'Monto inválido para reparto' });
+      }
+      const fallbackUnit = pickBusinessUnit(
+        business_unit,
+        cid ? await resolveUnitForContractId(cid) : null
+      );
+      const resolvedLines = [];
+      for (const ln of splitsArr) {
+        const pid = ln.payment_account_id != null ? parseInt(ln.payment_account_id, 10) : NaN;
+        const amt = ln.amount != null ? Number(ln.amount) : NaN;
+        const lineCid =
+          ln.contract_id === undefined ? cid : parseContractId(ln.contract_id);
+        const lineUnit = pickBusinessUnit(
+          ln.business_unit,
+          lineCid ? await resolveUnitForContractId(lineCid) : fallbackUnit
+        );
+        if (Number.isNaN(pid) || pid < 1) {
+          return res.status(400).json({ success: false, error: 'Cuenta inválida en reparto' });
+        }
+        if (!Number.isFinite(amt) || amt <= 0) {
+          return res.status(400).json({ success: false, error: 'Cada línea debe tener monto mayor a cero' });
+        }
+        if (!lineUnit) {
+          return res.status(400).json({ success: false, error: 'Cada línea debe tener unidad de negocio' });
+        }
+        resolvedLines.push({
+          payment_account_id: pid,
+          amount: amt,
+          contract_id: lineCid,
+          business_unit: lineUnit
+        });
+      }
+      if (!splitSumMatchesAmount(splitsArr, amountNum)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Los importes del reparto deben sumar exactamente el monto total'
+        });
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const groupId = crypto.randomUUID();
+        const createdRows = [];
+        let idx = 0;
+        for (const ln of resolvedLines) {
+          idx += 1;
+          let lineContractNumber = contract_number || null;
+          if (ln.contract_id) {
+            const contractRow = await client.query(
+              'SELECT contract_number FROM contracts WHERE id = $1',
+              [ln.contract_id]
+            );
+            if (contractRow.rows.length === 0) {
+              await client.query('ROLLBACK');
+              return res.status(400).json({ success: false, error: 'Contrato inválido en reparto' });
+            }
+            lineContractNumber = contractRow.rows[0].contract_number;
+          } else {
+            lineContractNumber = null;
+          }
+          const inserted = await client.query(
+            `INSERT INTO payments (
+              contract_id, contract_number, payment_type, amount, payment_method,
+              payment_account_id, payment_date, invoice_number, iva_amount, notes, business_unit
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            RETURNING *`,
+            [
+              ln.contract_id,
+              lineContractNumber,
+              payment_type,
+              ln.amount,
+              payment_method,
+              ln.payment_account_id,
+              payment_date,
+              invoice_number,
+              iva_amount,
+              buildPaymentNotesForSplit(notesValue, groupId, idx, resolvedLines.length),
+              ln.business_unit
+            ]
+          );
+          createdRows.push(inserted.rows[0]);
+        }
+        await client.query('COMMIT');
+        return res.status(201).json({
+          success: true,
+          data: createdRows,
+          split_group_id: groupId
+        });
+      } catch (inner) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw inner;
+      } finally {
+        client.release();
+      }
+    }
 
     const unit = pickBusinessUnit(
       business_unit,

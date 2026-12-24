@@ -143,10 +143,15 @@ const createExpense = async (req, res) => {
       if (!Number.isFinite(amountNum) || amountNum <= 0) {
         return res.status(400).json({ success: false, error: 'Monto inválido para reparto' });
       }
+      const fallbackUnit = pickBusinessUnit(
+        business_unit,
+        contract_id ? await resolveUnitForContractId(contract_id) : null
+      );
       for (const ln of splitsArr) {
         const pid =
           ln.payment_account_id != null ? parseInt(ln.payment_account_id, 10) : NaN;
         const amt = ln.amount != null ? Number(ln.amount) : NaN;
+        const lineUnit = pickBusinessUnit(ln.business_unit, fallbackUnit);
         if (Number.isNaN(pid) || pid < 1) {
           return res.status(400).json({ success: false, error: 'Cuenta inválida en reparto' });
         }
@@ -156,11 +161,17 @@ const createExpense = async (req, res) => {
             error: 'Cada línea debe tener monto mayor a cero'
           });
         }
+        if (!lineUnit) {
+          return res.status(400).json({
+            success: false,
+            error: 'Cada línea debe tener unidad de negocio'
+          });
+        }
       }
       if (!splitSumMatchesAmount(splitsArr, amountNum)) {
         return res.status(400).json({
           success: false,
-          error: 'Los importes por cuenta deben sumar exactamente el monto total'
+          error: 'Los importes del reparto deben sumar exactamente el monto total'
         });
       }
 
@@ -171,14 +182,11 @@ const createExpense = async (req, res) => {
         const createdRows = [];
         const n = splitsArr.length;
         let idx = 0;
-        const bu = pickBusinessUnit(
-          business_unit,
-          contract_id ? await resolveUnitForContractId(contract_id) : null
-        );
         for (const ln of splitsArr) {
           idx += 1;
           const pid = parseInt(ln.payment_account_id, 10);
           const lineAmount = Number(ln.amount);
+          const lineUnit = pickBusinessUnit(ln.business_unit, fallbackUnit);
           const noteStr = buildExpenseNotesForSplit(notes, groupId, idx, n);
           const ins = await client.query(
             `INSERT INTO expenses (
@@ -191,7 +199,7 @@ const createExpense = async (req, res) => {
               expense_type,
               lineAmount,
               pid,
-              bu,
+              lineUnit,
               expense_date,
               noteStr,
               req.body.validation_status,

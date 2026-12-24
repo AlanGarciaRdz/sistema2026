@@ -257,16 +257,17 @@ async function tryQuickCash(chatId, text) {
     notes: rest
   };
 
-  setSession(chatId, {
+  const session = {
     type: 'cash',
     step: 'confirm',
     draft,
     accounts
-  });
-  return {
-    reply: `${summary(draft)}\n\n¿Guardar?`,
-    replyMarkup: confirmKeyboard()
   };
+  setSession(chatId, session);
+  if (kind === 'ingreso') {
+    return afterUnit(chatId, session);
+  }
+  return askContract(chatId, session);
 }
 
 function findAccountsInText(accounts, text) {
@@ -356,6 +357,10 @@ async function afterUnit(chatId, session) {
       replyMarkup: expenseTypeKeyboard()
     };
   }
+  return askContract(chatId, session);
+}
+
+function askContract(chatId, session) {
   setSession(chatId, { ...session, step: 'contract' });
   return {
     reply: `${summary(session.draft)}\n\nSi es de un contrato, escribe el *folio*.`,
@@ -482,7 +487,7 @@ async function handleCashText(chatId, text) {
   if (session.step === 'expense_type') {
     draft.expense_type = text.trim() || 'Otro';
     session.draft = draft;
-    return askNotes(chatId, session);
+    return askContract(chatId, session);
   }
 
   if (session.step === 'contract') {
@@ -587,7 +592,7 @@ async function handleCashCallback(chatId, data) {
   if (data.startsWith('cash_type_')) {
     draft.expense_type = data.replace('cash_type_', '');
     session.draft = draft;
-    return askNotes(chatId, session);
+    return askContract(chatId, session);
   }
 
   if (data === 'cash_skip_contract') {

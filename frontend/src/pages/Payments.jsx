@@ -111,6 +111,7 @@ const Payments = () => {
   const [contracts, setContracts] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [incomeModalAccountSearch, setIncomeModalAccountSearch] = useState('');
+  const [refreshingContracts, setRefreshingContracts] = useState(false);
   const [transferModalAccountSearch, setTransferModalAccountSearch] = useState('');
 
   const [sourceSearch, setSourceSearch] = useState('');
@@ -147,14 +148,25 @@ const Payments = () => {
     }
   };
 
-  const fetchContracts = async () => {
+  const fetchContracts = async ({ notify = false } = {}) => {
     try {
+      setRefreshingContracts(true);
       const response = await getContracts();
-      setContracts(response.data.data);
+      setContracts(response.data.data || []);
+      if (notify) {
+        setToast({ message: 'Lista de contratos actualizada', type: 'success' });
+      }
     } catch (error) {
       console.error('Error fetching contracts:', error);
+      if (notify) {
+        setToast({ message: 'No se pudieron actualizar los contratos', type: 'error' });
+      }
+    } finally {
+      setRefreshingContracts(false);
     }
   };
+
+  const refreshContracts = () => fetchContracts({ notify: true });
 
   const fetchAccounts = async () => {
     try {
@@ -360,6 +372,7 @@ const Payments = () => {
       paymentDate: new Date().toISOString().split('T')[0],
       invoiceNumber: ''
     });
+    fetchContracts();
     setIsModalOpen(true);
   };
 
@@ -382,6 +395,7 @@ const Payments = () => {
 
     setEditingPayment(payment);
     setIncomeModalAccountSearch('');
+    fetchContracts();
     resetSplit();
     setFormData({
       sourceType: sourceType,
@@ -1045,9 +1059,21 @@ const Payments = () => {
             <>
               {/* Search / Lookup */}
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Buscar {formData.sourceType === 'quote' ? 'cotización' : 'contrato'}
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block text-sm font-medium text-gray-700">
+                    Buscar {formData.sourceType === 'quote' ? 'cotización' : 'contrato'}
+                  </label>
+                  {formData.sourceType === 'contract' ? (
+                    <button
+                      type="button"
+                      onClick={refreshContracts}
+                      disabled={refreshingContracts}
+                      className="text-xs font-medium text-blue-700 hover:text-blue-900 disabled:opacity-50"
+                    >
+                      {refreshingContracts ? 'Actualizando…' : 'Actualizar contratos'}
+                    </button>
+                  ) : null}
+                </div>
                 <input
                   type="text"
                   placeholder={formData.sourceType === 'quote'
@@ -1078,9 +1104,21 @@ const Payments = () => {
                   required={!splitIncomeMode}
                 />
                 {sourceSearch && getSourceOptions().length === 0 && (
-                  <p className="mt-1 text-sm text-amber-600">
-                    No se encontraron {formData.sourceType === 'quote' ? 'cotizaciones' : 'contratos'}. Intenta con otro término.
-                  </p>
+                  <div className="mt-1">
+                    <p className="text-sm text-amber-600">
+                      No se encontraron {formData.sourceType === 'quote' ? 'cotizaciones' : 'contratos'}. Intenta con otro término.
+                    </p>
+                    {formData.sourceType === 'contract' ? (
+                      <button
+                        type="button"
+                        onClick={refreshContracts}
+                        disabled={refreshingContracts}
+                        className="mt-1 text-xs font-medium text-blue-700 hover:text-blue-900 disabled:opacity-50"
+                      >
+                        {refreshingContracts ? 'Actualizando…' : 'Actualizar lista de contratos'}
+                      </button>
+                    ) : null}
+                  </div>
                 )}
               </div>
             </>
@@ -1185,12 +1223,22 @@ const Payments = () => {
                 options={incomeAccountDropdownOptions}
               />
               <div>
-                <label
-                  htmlFor="income-split-contract-search"
-                  className="block text-sm font-medium text-gray-700 mb-1"
-                >
-                  Buscar contrato (filtra el listado de cada línea)
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="income-split-contract-search"
+                    className="block text-sm font-medium text-gray-700"
+                  >
+                    Buscar contrato (filtra el listado de cada línea)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={refreshContracts}
+                    disabled={refreshingContracts}
+                    className="text-xs font-medium text-blue-700 hover:text-blue-900 disabled:opacity-50"
+                  >
+                    {refreshingContracts ? 'Actualizando…' : 'Actualizar contratos'}
+                  </button>
+                </div>
                 <input
                   id="income-split-contract-search"
                   type="search"

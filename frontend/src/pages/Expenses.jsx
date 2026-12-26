@@ -13,6 +13,7 @@ import Table from '../components/Table';
 import Modal from '../components/Modal';
 import FormInput from '../components/FormInput';
 import FormSelect from '../components/FormSelect';
+import ContractNumberSearch from '../components/ContractNumberSearch';
 import Button from '../components/Button';
 import Loading from '../components/Loading';
 import Toast from '../components/Toast';
@@ -68,10 +69,11 @@ const distributeCentsEvenly = (totalCents, n) => {
   return Array.from({ length: n }, (_, i) => q + (i < r ? 1 : 0));
 };
 
-const splitLineEmpty = (accountId = '') => ({
+const splitLineEmpty = (accountId = '', contractId = '') => ({
   payment_account_id: accountId ? String(accountId) : '',
   business_unit: '',
-  amount: ''
+  amount: '',
+  contract_id: contractId ? String(contractId) : ''
 });
 
 const parseAmountToCentsString = (raw) =>
@@ -86,7 +88,6 @@ const Expenses = () => {
   const [editingExpense, setEditingExpense] = useState(null);
   const [toast, setToast] = useState(null);
   const [tableSearch, setTableSearch] = useState('');
-  const [contractSearch, setContractSearch] = useState('');
   const [paymentAccountSearch, setPaymentAccountSearch] = useState('');
   const [viewMode, setViewMode] = useState('all');
   const [{ start: dateFrom, end: dateTo }, setDateRange] = useState(() => getCalendarMonthRange());
@@ -97,6 +98,7 @@ const Expenses = () => {
   const [validateBusinessUnit, setValidateBusinessUnit] = useState('');
   const [validateModalAccountSearch, setValidateModalAccountSearch] = useState('');
   const [validatingBulk, setValidatingBulk] = useState(false);
+  const [refreshingContracts, setRefreshingContracts] = useState(false);
   /** IDs marcados en la vista pendiente (chkbox) */
   const [selectedPendingIds, setSelectedPendingIds] = useState([]);
   const [formData, setFormData] = useState({
@@ -171,14 +173,25 @@ const Expenses = () => {
     }
   };
 
-  const fetchContracts = async () => {
+  const fetchContracts = async ({ notify = false } = {}) => {
     try {
+      setRefreshingContracts(true);
       const response = await getContracts();
       setContracts(response.data.data || []);
+      if (notify) {
+        setToast({ message: 'Lista de contratos actualizada', type: 'success' });
+      }
     } catch (error) {
       console.error('Error fetching contracts:', error);
+      if (notify) {
+        setToast({ message: 'No se pudieron actualizar los contratos', type: 'error' });
+      }
+    } finally {
+      setRefreshingContracts(false);
     }
   };
+
+  const refreshContracts = () => fetchContracts({ notify: true });
 
   const fetchAccounts = async () => {
     try {
@@ -226,7 +239,10 @@ const Expenses = () => {
   };
 
   const addSplitLine = () =>
-    setSplitLines((prev) => [...prev, splitLineEmpty(formData.payment_account_id)]);
+    setSplitLines((prev) => [
+      ...prev,
+      splitLineEmpty(formData.payment_account_id, formData.contract_id)
+    ]);
 
   const removeSplitLine = (idx) => {
     setSplitLines((prev) =>
@@ -240,11 +256,39 @@ const Expenses = () => {
     );
   };
 
+  const updateSplitContract = (idx, contractId) => {
+    const contract = contracts.find((c) => String(c.id) === String(contractId));
+    const unit = unitFromContract(contract);
+    setSplitLines((prev) =>
+      prev.map((ln, i) =>
+        i === idx
+          ? {
+              ...ln,
+              contract_id: contractId ? String(contractId) : '',
+              business_unit: unit || ln.business_unit
+            }
+          : ln
+      )
+    );
+  };
+
   const onToggleSplitExpense = (checked) => {
     setSplitExpenseMode(checked);
     if (checked) {
       const accountId = formData.payment_account_id;
-      setSplitLines([splitLineEmpty(accountId), splitLineEmpty(accountId)]);
+      const contractId = formData.contract_id;
+      const first = splitLineEmpty(accountId, contractId);
+      const second = splitLineEmpty(accountId, contractId);
+      if (contractId) {
+        const unit = unitFromContract(
+          contracts.find((c) => String(c.id) === String(contractId))
+        );
+        if (unit) {
+          first.business_unit = unit;
+          second.business_unit = unit;
+        }
+      }
+      setSplitLines([first, second]);
     }
   };
 
@@ -305,7 +349,8 @@ const Expenses = () => {
           splits: linesFilled.map((l) => ({
             payment_account_id: parseInt(String(l.payment_account_id), 10),
             business_unit: l.business_unit,
-            amount: parseAmountToCentsString(l.amount) / 100
+            amount: parseAmountToCentsString(l.amount) / 100,
+            contract_id: l.contract_id ? parseInt(String(l.contract_id), 10) : null
           }))
         });
         const created = response?.data?.data;
@@ -351,6 +396,7 @@ const Expenses = () => {
   };
 
   const handleEdit = (expense) => {
+    fetchContracts();
     setSplitExpenseMode(false);
     setSplitLines([splitLineEmpty(), splitLineEmpty()]);
     setPaymentAccountSearch('');
@@ -481,7 +527,6 @@ const Expenses = () => {
   };
 
   const resetForm = () => {
-    setContractSearch('');
     setFormData({
       contract_id: '',
       expense_type: '',
@@ -520,20 +565,6 @@ const Expenses = () => {
     } catch {}
     return { type: 'company', label: 'Empresa' };
   };
-
-  const contractOptions = contracts.map((c) => ({
-    value: c.id,
-    label: `${c.contract_number || ''} - ${c.client_name || 'Sin cliente'}`
-  }));
-
-  const filteredContractOptions = useMemo(() => {
-    if (!contractSearch.trim()) return contractOptions;
-    const q = contractSearch.toLowerCase().trim();
-    return contractOptions.filter(
-      (opt) =>
-        opt.label.toLowerCase().includes(q) || String(opt.value).includes(q)
-    );
-  }, [contractOptions, contractSearch]);
 
   const filteredExpenses = useMemo(() => {
     if (!tableSearch.trim()) return expenses;
@@ -771,6 +802,7 @@ const Expenses = () => {
         buttonText="+ Registrar Gasto"
         onButtonClick={() => {
           resetForm();
+          fetchContracts();
           setIsModalOpen(true);
         }}
       />
@@ -989,35 +1021,21 @@ const Expenses = () => {
         size={!editingExpense && splitExpenseMode ? 'lg' : 'md'}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Buscar contrato
-            </label>
-            <input
-              type="text"
-              placeholder="Escribe número de contrato o nombre del cliente..."
-              value={contractSearch}
-              onChange={(e) => setContractSearch(e.target.value)}
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+          {(editingExpense || !splitExpenseMode) && (
+            <ContractNumberSearch
+              label="Contrato (opcional)"
+              contracts={contracts}
+              value={formData.contract_id}
+              onRefresh={refreshContracts}
+              refreshing={refreshingContracts}
+              onChange={(contract_id) => {
+                const next = { ...formData, contract_id };
+                const contract = contracts.find((c) => String(c.id) === String(contract_id));
+                const unit = unitFromContract(contract);
+                if (unit) next.business_unit = unit;
+                setFormData(next);
+              }}
             />
-          </div>
-          <FormSelect
-            label="Contrato (opcional - dejar vacío para gastos de empresa)"
-            value={formData.contract_id}
-            onChange={(e) => {
-              const contract_id = e.target.value;
-              const next = { ...formData, contract_id };
-              const contract = contracts.find((c) => String(c.id) === String(contract_id));
-              const unit = unitFromContract(contract);
-              if (unit) next.business_unit = unit;
-              setFormData(next);
-            }}
-            options={filteredContractOptions}
-          />
-          {contractSearch && filteredContractOptions.length === 0 && (
-            <p className="mt-1 text-sm text-amber-600">
-              No se encontraron contratos. Intenta con otro término.
-            </p>
           )}
 
           <FormSelect
@@ -1058,7 +1076,7 @@ const Expenses = () => {
               <span className="text-sm text-gray-700">
                 <span className="font-medium text-gray-900">Dividir entre varias unidades</span>
                 <span className="block text-gray-600 mt-0.5">
-                  Un solo gasto (teléfono, nómina, llantas): misma cuenta o varias, y una unidad e importe por línea. La suma debe ser el monto total.
+                  Un solo gasto: misma cuenta o varias, y por línea contrato, unidad e importe. El egreso puede quedar en varios contratos. La suma debe ser el monto total.
                 </span>
               </span>
             </label>
@@ -1118,8 +1136,18 @@ const Expenses = () => {
               {splitLines.map((ln, idx) => (
                 <div
                   key={idx}
-                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end border-b border-gray-100 pb-3 last:border-0 last:pb-0"
+                  className="space-y-2 border-b border-gray-100 pb-3 last:border-0 last:pb-0"
                 >
+                  <ContractNumberSearch
+                    label={idx === 0 ? 'Contrato' : ''}
+                    contracts={contracts}
+                    value={ln.contract_id}
+                    onChange={(contractId) => updateSplitContract(idx, contractId)}
+                    onRefresh={refreshContracts}
+                    refreshing={refreshingContracts}
+                    compact
+                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
                   <div className="sm:col-span-4">
                     <FormSelect
                       label={idx === 0 ? 'Cuenta' : ''}
@@ -1158,6 +1186,7 @@ const Expenses = () => {
                         Quitar
                       </button>
                     )}
+                  </div>
                   </div>
                 </div>
               ))}

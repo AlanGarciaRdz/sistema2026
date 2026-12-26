@@ -46,6 +46,15 @@ const {
   formatUnitBalances,
   parseCashQuery
 } = require('../utils/botCashApi');
+const {
+  hasActiveAgendaWizard,
+  startTripsAgenda,
+  startDriversMenu,
+  handleAgendaText,
+  handleAgendaCallback,
+  isAgendaCallback
+} = require('../utils/botAgendaWizard');
+const { parseDateRangeText, nextFiveDaysRange } = require('../utils/botAgendaApi');
 
 async function findOrCreateClient(name, phone) {
   const cleanName = String(name || '').trim();
@@ -488,15 +497,17 @@ async function applyWizardResult(chatId, result) {
     return;
   }
 
-  const extra = {};
-  if (result.replyMarkup) extra.reply_markup = result.replyMarkup;
   const replies = Array.isArray(result.replies)
     ? result.replies
     : result.reply
       ? [result.reply]
       : [];
-  for (const reply of replies) {
-    await telegramSendMessage(chatId, reply, extra);
+  for (let i = 0; i < replies.length; i += 1) {
+    const extra = {};
+    if (result.replyMarkup && i === replies.length - 1) {
+      extra.reply_markup = result.replyMarkup;
+    }
+    await telegramSendMessage(chatId, replies[i], extra);
   }
 }
 
@@ -530,7 +541,7 @@ async function handleTelegramText(message) {
 
   if (cmd === '/cancelar' || cmd === 'cancelar') {
     clearSession(chatId);
-    await telegramSendMessage(chatId, 'Listo, cancelado. Escribe /contrato, /mant, /ingreso o /egreso.');
+    await telegramSendMessage(chatId, 'Listo, cancelado. Escribe /contrato, /viajes, /choferes, /mant, /ingreso o /egreso.');
     return { handled: true };
   }
 
@@ -589,6 +600,54 @@ async function handleTelegramText(message) {
     clearSession(chatId);
     const prompt = startWizard(chatId);
     await telegramSendMessage(chatId, prompt);
+    return { handled: true, wizard: true };
+  }
+
+  if (
+    cmd === '/viajes' ||
+    cmd === 'viajes' ||
+    cmd === '/agenda' ||
+    cmd === 'agenda' ||
+    cmd.startsWith('/viajes ') ||
+    cmd.startsWith('viajes ') ||
+    cmd.startsWith('/agenda ') ||
+    cmd.startsWith('agenda ')
+  ) {
+    clearSession(chatId);
+    try {
+      const extra = text.replace(/^\/?viajes\s*/i, '').replace(/^\/?agenda\s*/i, '').trim();
+      let range = nextFiveDaysRange();
+      if (extra) {
+        const parsed = parseDateRangeText(extra);
+        if (!parsed.ok) {
+          await telegramSendMessage(chatId, `❌ ${parsed.error}`);
+          return { handled: true };
+        }
+        range = parsed;
+      }
+      const result = await startTripsAgenda(chatId, range);
+      await applyWizardResult(chatId, result);
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error viajes: ${err.message}`);
+    }
+    return { handled: true, wizard: true };
+  }
+
+  if (
+    cmd === '/choferes' ||
+    cmd === 'choferes' ||
+    cmd === '/nomina' ||
+    cmd === 'nomina' ||
+    cmd === '/nómina' ||
+    cmd === 'nómina'
+  ) {
+    clearSession(chatId);
+    try {
+      const result = await startDriversMenu(chatId);
+      await applyWizardResult(chatId, result);
+    } catch (err) {
+      await telegramSendMessage(chatId, `❌ Error choferes: ${err.message}`);
+    }
     return { handled: true, wizard: true };
   }
 
@@ -721,6 +780,12 @@ async function handleTelegramText(message) {
     return { handled: true, wizard: true };
   }
 
+  if (hasActiveAgendaWizard(chatId)) {
+    const result = await handleAgendaText(chatId, text);
+    await applyWizardResult(chatId, result);
+    return { handled: true, wizard: true };
+  }
+
   if (cashQuery) {
     try {
       if (cashQuery.type === 'caja') {
@@ -741,7 +806,7 @@ async function handleTelegramText(message) {
 
   await telegramSendMessage(
     chatId,
-    'No entendí. Escribe */contrato*, */ingreso*, */egreso*, */transferencia*, */caja*, */grupos*, */unidad starex*, */mant* o */ayuda*.'
+    'No entendí. Escribe */contrato*, */viajes*, */choferes*, */ingreso*, */egreso*, */transferencia*, */caja*, */grupos*, */unidad starex*, */mant* o */ayuda*.'
   );
   return { handled: true, reason: 'unknown' };
 }
@@ -768,6 +833,12 @@ async function handleTelegramCallback(callbackQuery) {
 
   if (data.startsWith('mant_') || hasActiveMaintenanceWizard(chatId)) {
     const result = await handleMaintenanceCallback(chatId, data);
+    await applyWizardResult(chatId, result);
+    return;
+  }
+
+  if (isAgendaCallback(data) || hasActiveAgendaWizard(chatId)) {
+    const result = await handleAgendaCallback(chatId, data);
     await applyWizardResult(chatId, result);
     return;
   }

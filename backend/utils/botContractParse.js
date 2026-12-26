@@ -487,6 +487,14 @@ function helpText() {
     '*Mantenimiento* → `/mant`',
     '• Unidades, odómetro, servicios',
     '',
+    '*Viajes* → `/viajes`',
+    '• De hoy en adelante, 5 días agendados',
+    '• Luego: ver 5 días más o un rango, ej. `28/12 al 05/01`',
+    '',
+    '*Choferes* → `/choferes`',
+    '• Nómina: lunes a domingo de la semana pasada',
+    '• Carga de esta semana: lunes hasta hoy',
+    '',
     '*Caja* → `/ingreso`  `/egreso`  `/transferencia`  `/caja`',
     '• `/caja` grupos, cuentas y desglose por unidad',
     '• `/grupos` saldo por banco',
@@ -497,7 +505,7 @@ function helpText() {
     '• Rápido: `/egreso 800 efectivo starex` y luego el folio o Sin contrato',
     '• Rápido: `/transferencia 1500 de hey a bbva starex`',
     '',
-    'Comandos: /contrato  /ingreso  /egreso  /transferencia  /caja  /grupos  /unidad  /mant  /cancelar  /ayuda'
+    'Comandos: /contrato  /viajes  /choferes  /ingreso  /egreso  /transferencia  /caja  /grupos  /unidad  /mant  /cancelar  /ayuda'
   ].join('\n');
 }
 

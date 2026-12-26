@@ -8,6 +8,12 @@ const { resolveUnitForContractId, pickBusinessUnit } = require('../utils/resolve
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
+const parseContractId = (value) => {
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
 /** Notes JSON marcando líneas del mismo reparto multipartida. */
 const buildExpenseNotesForSplit = (userNotesRaw, groupId, partIndexOneBased, partTotal) => {
   const trimmed = userNotesRaw != null ? String(userNotesRaw).trim() : '';
@@ -143,15 +149,22 @@ const createExpense = async (req, res) => {
       if (!Number.isFinite(amountNum) || amountNum <= 0) {
         return res.status(400).json({ success: false, error: 'Monto inválido para reparto' });
       }
+      const headerCid = parseContractId(contract_id);
       const fallbackUnit = pickBusinessUnit(
         business_unit,
-        contract_id ? await resolveUnitForContractId(contract_id) : null
+        headerCid ? await resolveUnitForContractId(headerCid) : null
       );
+      const resolvedLines = [];
       for (const ln of splitsArr) {
         const pid =
           ln.payment_account_id != null ? parseInt(ln.payment_account_id, 10) : NaN;
         const amt = ln.amount != null ? Number(ln.amount) : NaN;
-        const lineUnit = pickBusinessUnit(ln.business_unit, fallbackUnit);
+        const lineCid =
+          ln.contract_id === undefined ? headerCid : parseContractId(ln.contract_id);
+        const lineUnit = pickBusinessUnit(
+          ln.business_unit,
+          lineCid ? await resolveUnitForContractId(lineCid) : fallbackUnit
+        );
         if (Number.isNaN(pid) || pid < 1) {
           return res.status(400).json({ success: false, error: 'Cuenta inválida en reparto' });
         }
@@ -167,6 +180,12 @@ const createExpense = async (req, res) => {
             error: 'Cada línea debe tener unidad de negocio'
           });
         }
+        resolvedLines.push({
+          payment_account_id: pid,
+          amount: amt,
+          contract_id: lineCid,
+          business_unit: lineUnit
+        });
       }
       if (!splitSumMatchesAmount(splitsArr, amountNum)) {
         return res.status(400).json({
@@ -180,13 +199,20 @@ const createExpense = async (req, res) => {
         await client.query('BEGIN');
         const groupId = crypto.randomUUID();
         const createdRows = [];
-        const n = splitsArr.length;
+        const n = resolvedLines.length;
         let idx = 0;
-        for (const ln of splitsArr) {
+        for (const ln of resolvedLines) {
           idx += 1;
-          const pid = parseInt(ln.payment_account_id, 10);
-          const lineAmount = Number(ln.amount);
-          const lineUnit = pickBusinessUnit(ln.business_unit, fallbackUnit);
+          if (ln.contract_id) {
+            const contractRow = await client.query(
+              'SELECT id FROM contracts WHERE id = $1',
+              [ln.contract_id]
+            );
+            if (contractRow.rows.length === 0) {
+              await client.query('ROLLBACK');
+              return res.status(400).json({ success: false, error: 'Contrato inválido en reparto' });
+            }
+          }
           const noteStr = buildExpenseNotesForSplit(notes, groupId, idx, n);
           const ins = await client.query(
             `INSERT INTO expenses (
@@ -195,11 +221,11 @@ const createExpense = async (req, res) => {
             ) VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, 'approved'), $9)
             RETURNING *`,
             [
-              contract_id || null,
+              ln.contract_id,
               expense_type,
-              lineAmount,
-              pid,
-              lineUnit,
+              ln.amount,
+              ln.payment_account_id,
+              ln.business_unit,
               expense_date,
               noteStr,
               req.body.validation_status,
